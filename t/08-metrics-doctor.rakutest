@@ -1,0 +1,130 @@
+use Test;
+use JSON::Fast;
+use Precache::Snapshot;
+use Premon::Paths;
+use Premon::Metrics;
+use Premon::Doctor;
+use Premon::Warmup;
+
+my sub rm-tree(IO::Path:D $p) {
+    return unless $p.e;
+    if $p.d {
+        for $p.dir.List -> $c { rm-rf($c) }
+        try $p.rmdir;
+    }
+    else { try $p.unlink }
+}
+
+my $base = $*PROGRAM.IO.parent.parent.add('.premon-test-md-' ~ $*PID).absolute.IO;
+$base.mkdir unless $base.e;
+my $old-home = %*ENV<PREMON_HOME>;
+my $old-pc = %*ENV<PRECACHE_HOME>;
+%*ENV<PREMON_HOME> = $base.add('home').Str;
+%*ENV<PRECACHE_HOME> = $base.add('pchome').Str;
+END {
+    rm-tree($base);
+    if $old-home.defined { %*ENV<PREMON_HOME> = $old-home }
+    else { %*ENV<PREMON_HOME>:delete }
+    if $old-pc.defined { %*ENV<PRECACHE_HOME> = $old-pc }
+    else { %*ENV<PRECACHE_HOME>:delete }
+}
+
+my $proj = $base.add('proj');
+$proj.mkdir unless $proj.e;
+$proj.add('app.raku').spurt("use Premon::App;\n");
+
+# --- Metrics 单元 ---
+my %sum-empty = summarize($proj);
+is %sum-empty<count>, 0, 'empty metrics count 0';
+is %sum-empty<avg_startup_ms>, 0, 'empty metrics avg startup 0';
+
+append($proj, %(op => 'start', mode => 'direct', startup_ms => 100, fallback => False));
+append($proj, %(op => 'start', mode => 'direct', startup_ms => 300, fallback => False));
+append($proj, %(op => 'reload', mode => 'warm', reload_ms => 200, prepare_ms => 100, swap_ms => 90));
+append($proj, %(op => 'request', method => 'GET', path => '/', status => 200, ms => 3));
+append($proj, %(op => 'request', method => 'GET', path => '/boom', status => 500, ms => 5));
+append($proj, %(op => 'degrade', reason => 'prepare_failed', detail => 'kaboom'));
+
+my @rows = read($proj);
+is @rows.elems, 6, 'metrics rows read back';
+ok @rows[0]<ts>.defined, 'append auto adds ts';
+
+my %sum = summarize($proj);
+is %sum<startups>, 2, 'summary startups';
+is %sum<reloads>, 1, 'summary reloads';
+is %sum<requests>, 2, 'summary requests';
+is %sum<errors>, 1, 'summary errors (status >= 400)';
+is %sum<degraded>, 1, 'summary degraded';
+is %sum<avg_startup_ms>, 200, 'summary avg startup';
+is %sum<avg_reload_ms>, 200, 'summary avg reload';
+is %sum<last_reason>, 'prepare_failed', 'summary last_reason';
+
+# 坏行跳过
+metrics-file($proj).spurt("not-json\n", :append, :enc('utf8'));
+is read($proj).elems, 6, 'bad metrics line skipped';
+
+# --- Doctor check / why ---
+my @check = check($proj);
+ok @check.join("\n").contains('instance: not running'), 'doctor check reports not running';
+ok @check.join("\n").contains('preload: source='), 'doctor check reports preload';
+ok @check.join("\n").contains('version: Premon'), 'doctor check reports version';
+ok @check.join("\n").contains('metrics: rows=6'), 'doctor check reports metrics';
+ok @check.join("\n").contains('snapshots:'), 'doctor check reports snapshots';
+
+my @why = why($proj);
+my $why-text = @why.join("\n");
+like $why-text, /'prepare_failed'/, 'doctor why identifies prepare_failed';
+like $why-text, /'新应用'/, 'doctor why gives fix hint';
+like $why-text, /'5xx'/, 'doctor why reports 5xx requests';
+ok $why-text.contains('未命中 precomp 快照'), 'doctor why hints missing snapshot';
+
+# fallback reason visible in doctor why
+my $badcfg = $base.add('badcfg');
+$badcfg.mkdir unless $badcfg.e;
+$badcfg.add('app.raku').spurt("use Premon::App;\n");
+$badcfg.add('fake-reku.raku').spurt(q:to/RK/);
+use JSON::Fast;
+say to-json(%(
+    entrypoint => 'app.raku', mode => 'eval',
+    reachable_modules => ['NopeMod'], unreachable_modules => [],
+    confidence => 'static-incomplete', unresolved => ['dyn require'],
+    content_digest => 'x',
+));
+RK
+$badcfg.add('precache.json').spurt(to-json(%(
+    reach => %( entry => 'app.raku', mode => 'eval', reku => $badcfg.add('fake-reku.raku').Str ),
+)));
+my @why2 = why($badcfg);
+my $w2 = @why2.join("\n");
+like $w2, /'预加载退化'/, 'doctor why reports reku fallback';
+like $w2, /'置信度'/, 'doctor why includes fallback reason';
+like $w2, /'preload'/, 'doctor why suggests preloading fix';
+
+# no evidence path (clean project, no metrics, no fallback)
+my $clean = $base.add('clean');
+$clean.mkdir unless $clean.e;
+$clean.add('app.raku').spurt("use Premon::App;\n");
+my @why3 = why($clean);
+my $w3 = @why3.join("\n");
+ok $w3.contains('没有发现降级/异常证据'), 'doctor why says no evidence when clean';
+
+# --- auto snapshot helper ---
+my $snapproj = $base.add('snapproj');
+$snapproj.mkdir unless $snapproj.e;
+$snapproj.add('app.raku').spurt("use Premon::App;\n");
+my $pc = $snapproj.add('.precomp');
+$pc.mkdir unless $pc.e;
+$pc.add('dummy').spurt('data');
+spawn-auto-snapshot($snapproj, :verbose(False));
+my $snap-ok = False;
+for ^50 {
+    my @snaps = Precache::Snapshot::list-snapshots();
+    if @snaps.grep({ ($_<source> // '') eq 'premon-auto' && ($_<project> // '') eq $snapproj.absolute.Str }).elems {
+        $snap-ok = True;
+        last;
+    }
+    sleep 0.1;
+}
+ok $snap-ok, 'spawn-auto-snapshot creates premon-auto snapshot in background';
+
+done-testing;

@@ -1,0 +1,193 @@
+use Test;
+use JSON::Fast;
+use Precache::Snapshot;
+use Premon::Paths;
+use Premon::Instance;
+use Premon::Metrics;
+use Premon::Server;
+
+my sub rm-tree(IO::Path:D $p) {
+    return unless $p.e;
+    if $p.d {
+        for $p.dir.List -> $c { rm-rf($c) }
+        try $p.rmdir;
+    }
+    else { try $p.unlink }
+}
+
+my $base = $*PROGRAM.IO.parent.parent.add('.premon-test-ops-' ~ $*PID).absolute.IO;
+$base.mkdir unless $base.e;
+my $old-cwd = $*CWD;
+my $old-home = %*ENV<PREMON_HOME>;
+my $old-pc = %*ENV<PRECACHE_HOME>;
+
+%*ENV<PREMON_HOME> = $base.add('home').Str;
+%*ENV<PRECACHE_HOME> = $base.add('pchome').Str;
+
+my $bin = $*PROGRAM.IO.parent.parent.add('bin').add('premon').absolute.Str;
+my $raku = $*EXECUTABLE.Str;
+my $proj = $base.add('proj');
+$proj.mkdir unless $proj.e;
+$proj.add('app.raku').spurt(q:to/APP/);
+use Premon::App;
+my $app = Premon::App.new;
+$app.get('/', -> $req, %params { 'ops-home' });
+$app.get('/boom', -> $req, %params { die 'ops-boom' });
+$app;
+APP
+my $pc = $proj.add('.precomp');
+$pc.mkdir unless $pc.e;
+$pc.add('dummy').spurt('data');
+
+my $port = Premon::Server.free-port('127.0.0.1', 5700, 200);
+ok $port > 0, 'found free port for ops test';
+
+my @procs;
+my $server-pid = 0;
+
+my sub http-req(Int $port, Str $method, Str $path) {
+    my $s = IO::Socket::INET.new(:host<127.0.0.1>, :port($port));
+    $s.print("$method $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n");
+    my $resp = '';
+    while my $chunk = $s.recv(8192) {
+        last unless $chunk.chars;
+        $resp ~= $chunk;
+    }
+    $s.close;
+    $resp;
+}
+
+my sub wait-runtime(IO::Path $dir, Numeric $timeout = 12) {
+    my $rf = runtime-file($dir);
+    my $t0 = now;
+    while now - $t0 < $timeout {
+        if $rf.e {
+            my $j = try from-json($rf.slurp(:enc('utf8')));
+            if $j.defined && $j ~~ Hash && ($j<port> // 0) > 0 && ($j<pid> // 0) > 0 {
+                return %($j);
+            }
+        }
+        sleep 0.1;
+    }
+    %();
+}
+
+my sub run-cli(@args) {
+    chdir $proj;
+    my $p = run($raku, $bin, |@args, :out, :err);
+    my $o = $p.out.slurp(:close);
+    my $e = $p.err.slurp(:close);
+    %( code => $p.exitcode.Int, out => $o, err => $e );
+}
+
+END {
+    chdir $old-cwd;
+    if $server-pid > 0 { terminate($server-pid) }
+    for @procs -> $p { try { $p<proc>.kill } }
+    rm-tree($base);
+    if $old-home.defined { %*ENV<PREMON_HOME> = $old-home }
+    else { %*ENV<PREMON_HOME>:delete }
+    if $old-pc.defined { %*ENV<PRECACHE_HOME> = $old-pc }
+    else { %*ENV<PRECACHE_HOME>:delete }
+}
+
+chdir $proj;
+my $p = Proc::Async.new($raku, $bin, 'app.raku',
+    '--port=' ~ $port, '--no-preload', '--no-snapshot', '--snapshot-auto', '--verbose');
+my @out; my @err;
+$p.stdout.tap(-> $s { @out.push($s) });
+$p.stderr.tap(-> $s { @err.push($s) });
+my $done = $p.start;
+@procs.push(%( proc => $p, done => $done ));
+
+my %rt = wait-runtime($proj);
+ok %rt<port> == $port, 'direct server runtime written';
+$server-pid = %rt<pid>.Int;
+ok pid-alive($server-pid), 'direct server pid alive';
+is %rt<premon_version>, ('0.4.0'), 'runtime records premon version';
+ok %rt<raku_version>.defined, 'runtime records raku version';
+
+# --- --snapshot-auto：后台创建 premon-auto 快照 ---
+my $snap-ok = False;
+for ^80 {
+    my @snaps = Precache::Snapshot::list-snapshots();
+    if @snaps.grep({ ($_<source> // '') eq 'premon-auto' && ($_<project> // '') eq $proj.absolute.Str }).elems {
+        $snap-ok = True;
+        last;
+    }
+    sleep 0.1;
+}
+ok $snap-ok, '--snapshot-auto creates background snapshot';
+
+# --- HTTP 请求与指标 ---
+like http-req($port, 'GET', '/'), /'ops-home'/, 'GET / works';
+like http-req($port, 'GET', '/boom'), /^ 'HTTP/1.1 500'/, 'GET /boom -> 500';
+like http-req($port, 'GET', '/nope'), /^ 'HTTP/1.1 404'/, 'GET /nope -> 404';
+
+for ^50 {
+    last if metrics-file($proj).e && read($proj).grep({ ($_<op> // '') eq 'request' }).elems >= 3;
+    sleep 0.1;
+}
+my @req-rows = read($proj).grep({ ($_<op> // '') eq 'request' }).List;
+ok @req-rows.elems >= 3, 'request metrics recorded';
+ok @req-rows.grep({ ($_<status> // 0).Int == 500 }).elems >= 1, '500 request metric recorded';
+ok read($proj).grep({ ($_<op> // '') eq 'start' }).elems >= 1, 'start metric recorded';
+
+# --- status ---
+my %st = run-cli(("status",));
+is %st<code>, 0, 'status exits 0 when running';
+like %st<out>, /'premon: running'/, 'status says running';
+like %st<out>, /"url: http:\/\/127\.0\.0\.1:$port\/"/, 'status shows url';
+like %st<out>, /"pid: $server-pid"/, 'status shows pid';
+like %st<out>, /'preload: none'/, 'status shows preload';
+like %st<out>, /'requests=3'/, 'status shows metrics requests';
+
+# --- doctor check ---
+my %doc = run-cli(("doctor",));
+is %doc<code>, 0, 'doctor exits 0';
+my $dout = %doc<out>;
+like $dout, /'instance: running'/, 'doctor reports running instance';
+like $dout, /"port: 127\.0\.0\.1:$port listening"/, 'doctor reports listening port';
+like $dout, /'preload: source=none'/, 'doctor reports preload plan';
+like $dout, /'snapshots: total='/, 'doctor reports snapshots';
+like $dout, /'match=yes'/, 'doctor reports matching snapshot';
+like $dout, /'metrics: rows='/, 'doctor reports metrics';
+ok $dout.contains('version: Premon 0.4.0'), 'doctor reports version';
+like $dout, /'preload: runtime 实际使用 source=none'/, 'doctor reports runtime preload';
+
+# --- doctor --why ---
+my %why = run-cli(("doctor","--why"));
+is %why<code>, 0, 'doctor --why exits 0';
+like %why<out>, /'5xx'/, 'doctor --why reports 5xx requests';
+like %why<out>, /'5xx 响应 1 次'/, 'doctor --why counts 5xx once';
+
+# --- stop ---
+my %stop = run-cli(("stop",));
+is %stop<code>, 0, 'stop exits 0';
+like %stop<out>, /'已停止'/, 'stop reports stopped';
+for ^40 {
+    last unless pid-alive($server-pid);
+    sleep 0.1;
+}
+nok pid-alive($server-pid), 'server process exited after stop';
+nok runtime-file($proj).e, 'runtime removed after stop';
+nok lock-file($proj).e, 'lock removed after stop';
+my %st2 = run-cli(("status",));
+is %st2<code>, 1, 'status exits 1 when stopped';
+like %st2<out>, /'not running'/, 'status reports not running';
+
+my $probe = try IO::Socket::INET.new(:listen, :localaddr<127.0.0.1>, :localport($port));
+ok $probe.defined, 'port released after stop';
+try $probe.close if $probe.defined;
+
+# --- stop 清理 stale ---
+ensure-dirs($proj);
+lock-file($proj).spurt(to-json(%(pid => 999999)), :enc('utf8'));
+runtime-file($proj).spurt(to-json(%(pid => 999999, port => $port, url => 'x')), :enc('utf8'));
+my %stop2 = run-cli(("stop",));
+is %stop2<code>, 0, 'stop on stale returns 0';
+like %stop2<out>, /'已清理残留'/, 'stop cleans stale runtime/lock';
+nok lock-file($proj).e, 'stale lock removed';
+nok runtime-file($proj).e, 'stale runtime removed';
+
+done-testing;

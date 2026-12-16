@@ -49,4 +49,63 @@ my %w3 = warmup(:cwd($tmp), :enabled(False), :restore-snapshot(False));
 is %w3<source>, 'none', 'disabled warmup source none';
 is-deeply %w3<modules>.List, (), 'disabled warmup no modules';
 
+# --- Reku reach 集成（fake reku 脚本） ---
+my $reach = $tmp.add('reach');
+my $reach-lib = $reach.add('lib');
+$reach-lib.mkdir unless $reach-lib.e;
+$reach-lib.add('ReachDemoMod.rakumod').spurt(q:to/RMOD/);
+unit module ReachDemoMod;
+our sub val { 'reach-ok' }
+RMOD
+$reach.add('app.raku').spurt("say 'app';\n");
+
+my $reku-certain = $reach.add('fake-reku-certain.raku');
+$reku-certain.spurt(q:to/RK/);
+use JSON::Fast;
+my @a = @*ARGS;
+say to-json(%(
+    entrypoint => (@a[1] // 'app.raku'),
+    mode => 'eval',
+    reachable_modules => ['ReachDemoMod'],
+    unreachable_modules => [],
+    confidence => 'certain',
+    unresolved => [],
+    content_digest => 'deadbeef',
+));
+RK
+
+my $reku-uncertain = $reach.add('fake-reku-uncertain.raku');
+$reku-uncertain.spurt(q:to/RKU/);
+use JSON::Fast;
+my @a = @*ARGS;
+say to-json(%(
+    entrypoint => (@a[1] // 'app.raku'),
+    mode => 'eval',
+    reachable_modules => ['ReachDemoMod'],
+    unreachable_modules => [],
+    confidence => 'static-incomplete',
+    unresolved => ['dynamic require in app.raku'],
+    content_digest => 'deadbeef',
+));
+RKU
+
+$reach.add('precache.json').spurt(to-json(%(
+    include => ['lib'],
+    reach => %( entry => 'app.raku', mode => 'eval', reku => $reku-certain.Str ),
+)));
+my %wr = warmup(:cwd($reach), :restore-snapshot(False));
+is %wr<source>, 'reku-reach', 'reach preload source';
+ok !(%wr<fallback> // False), 'reach certain not fallback';
+is-deeply %wr<loaded>.List, ('ReachDemoMod',), 'reach module preloaded';
+
+$reach.add('precache.json').spurt(to-json(%(
+    include => ['lib'],
+    reach => %( entry => 'app.raku', mode => 'eval', reku => $reku-uncertain.Str ),
+)));
+my %wu = warmup(:cwd($reach), :restore-snapshot(False));
+is %wu<source>, 'reku-reach', 'reach fallback keeps source name';
+ok (%wu<fallback> // False), 'uncertain confidence falls back';
+like (%wu<reason> // ''), /'置信度'/, 'fallback reason mentions confidence';
+is-deeply %wu<loaded>.List, (), 'fallback loads no modules';
+
 done-testing;

@@ -2,8 +2,11 @@ unit module Premon::CLI;
 
 use JSON::Fast;
 use Precache::Snapshot;
+use Premon;
 use Premon::App;
+use Premon::Doctor;
 use Premon::Instance;
+use Premon::Metrics;
 use Premon::Paths;
 use Premon::Server;
 use Premon::Warmup;
@@ -16,6 +19,10 @@ my sub usage(--> Nil) {
 
     用法：
       premon <app.raku> [选项]
+      premon status [项目目录]
+      premon stop [项目目录]
+      premon doctor [--why] [项目目录]
+      premon doctor --gc [--keep=N] [--max-mb=N]
       premon snapshot create|restore|list|gc [项目目录] [--keep=N] [--max-mb=N]
       premon --version
       premon --help
@@ -28,6 +35,7 @@ my sub usage(--> Nil) {
       --force            终止同一项目的已有实例后再启动
       --ignore=PATTERN   忽略监视的文件/目录（可逗号分隔或重复指定，如 --ignore=dist,tmp）
       --debounce-ms=N    reload 防抖毫秒数（默认 300）
+      --snapshot-auto    首次成功启动后在后台创建 precomp 快照
       --no-preload       跳过 Precache::Preload 预加载
       --no-snapshot      跳过 Precache::Snapshot 快照恢复
 
@@ -108,6 +116,119 @@ my sub parse-port(Str $s) {
     $p;
 }
 
+my sub subcommand-dir(@rest --> IO::Path:D) {
+    for @rest -> $a {
+        next if $a.starts-with('--');
+        return $a.IO.absolute.IO;
+    }
+    $*CWD.absolute.IO;
+}
+
+my sub run-status(@rest --> Int) {
+    my $root = subcommand-dir(@rest);
+    my %st = status($root);
+    my %rt = %st<runtime> // %();
+    unless %st<running> {
+        if %st<stale> {
+            say "premon: not running (stale runtime/lock from pid {%st<pid>}；可运行 premon stop 或直接启动自动清理)";
+        }
+        else {
+            say 'premon: not running';
+        }
+        return 1;
+    }
+    say 'premon: running';
+    say "  project: {$root.absolute}";
+    say "  pid: {%st<pid>}";
+    if %rt<supervisor_pid>.defined {
+        say "  supervisor_pid: {%rt<supervisor_pid>}";
+    }
+    if %rt<worker_pid>.defined {
+        my $wp = (%rt<worker_pid> // 0).Int;
+        say "  worker_pid: {$wp} " ~ (pid-alive($wp) ?? 'alive' !! 'DEAD(WARN)');
+    }
+    say "  url: {%st<url>}";
+    say "  app: {%rt<app>}" if %rt<app>.defined;
+    say "  preload: {%rt<preload> // 'none'}";
+    if %rt<reloads>.defined {
+        say "  reloads: {%rt<reloads> // 0}";
+    }
+    if %rt<started_at>.defined {
+        say "  started_at: {%rt<started_at>}";
+        say "  uptime: {format-duration(uptime-seconds(%rt))}";
+    }
+    my %sum = summarize($root);
+    if (%sum<count> // 0) > 0 {
+        say "  metrics: requests={%sum<requests>} errors={%sum<errors>} startups={%sum<startups>} "
+            ~ "reloads={%sum<reloads>} avg_startup={%sum<avg_startup_ms>}ms";
+    }
+    0;
+}
+
+my sub run-stop(@rest --> Int) {
+    my $root = subcommand-dir(@rest);
+    my %st = status($root);
+    unless %st<running> {
+        if %st<stale> {
+            cleanup-stale($root);
+            say 'premon: 未在运行；已清理残留 runtime/lock';
+        }
+        else {
+            say 'premon: 未在运行';
+        }
+        return 0;
+    }
+    my $pid = (%st<pid> // 0).Int;
+    my %rt = %st<runtime> // %();
+    my $worker-pid = (%rt<worker_pid> // 0).Int;
+    my $ok = terminate($pid);
+    if !$ok && $worker-pid > 0 {
+        terminate($worker-pid);
+        $ok = !pid-alive($pid) && !pid-alive($worker-pid);
+    }
+    if $worker-pid > 0 && $worker-pid != $pid && pid-alive($worker-pid) {
+        terminate($worker-pid);
+    }
+    cleanup-stale($root);
+    if $ok || !status($root)<running> {
+        say "premon: 已停止（pid {$pid}）";
+        return 0;
+    }
+    say "premon: 停止失败（pid {$pid} 仍在运行）";
+    1;
+}
+
+my sub run-doctor(@rest --> Int) {
+    my @args = @rest.map(*.Str).List;
+    my Bool $why = False;
+    my Bool $gc = False;
+    my $keep = 3;
+    my $max-mb = 100;
+    my IO::Path $root = $*CWD.absolute.IO;
+    for @args -> $a {
+        if $a eq '--why' { $why = True }
+        elsif $a eq '--gc' { $gc = True }
+        elsif $a.starts-with('--check') { $why = False }
+        elsif $a.starts-with('--keep=') { $keep = $a.substr(7).Int }
+        elsif $a.starts-with('--max-mb=') { $max-mb = $a.substr(9).Int }
+        elsif $a.starts-with('-') {
+            note "premon doctor: 未知选项 $a";
+            return 2;
+        }
+        else { $root = $a.IO.absolute.IO }
+    }
+    if $gc {
+        my @removed = Precache::Snapshot::gc-snapshots(:$keep, :$max-mb);
+        say @removed.elems
+            ?? "已删除 {@removed.elems} 个快照：{@removed.join(', ')}"
+            !! '无需清理';
+        return 0;
+    }
+    my @lines = $why ?? Premon::Doctor::why($root) !! Premon::Doctor::check($root);
+    .say for @lines;
+    0;
+}
+
 #| CLI 主入口：返回进程退出码。
 our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
     my Bool $claimed = False;
@@ -131,11 +252,20 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
         return 0;
     }
     if @argv[0] eq any(<version --version>) {
-        say 'Premon 0.3.0';
+        say 'Premon 0.4.0';
         return 0;
     }
     if @argv[0] eq 'snapshot' {
         return run-snapshot(@argv.skip(1).List);
+    }
+    if @argv[0] eq 'status' {
+        return run-status(@argv.skip(1).List);
+    }
+    if @argv[0] eq 'stop' {
+        return run-stop(@argv.skip(1).List);
+    }
+    if @argv[0] eq 'doctor' {
+        return run-doctor(@argv.skip(1).List);
     }
 
     my %opt = (
@@ -144,9 +274,10 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
         reload      => False,
         verbose     => False,
         force       => False,
-        preload     => True,
-        snapshot    => True,
-        debounce-ms => '300',
+        preload       => True,
+        snapshot      => True,
+        snapshot-auto => False,
+        debounce-ms   => '300',
     );
     my @ignore;
     my @pos;
@@ -203,12 +334,15 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
         elsif $a eq '--no-snapshot' {
             %opt<snapshot> = False;
         }
+        elsif $a eq '--snapshot-auto' {
+            %opt<snapshot-auto> = True;
+        }
         elsif $a eq any(<--help -h>) {
             usage();
             return 0;
         }
         elsif $a eq '--version' {
-            say 'Premon 0.3.0';
+            say 'Premon 0.4.0';
             return 0;
         }
         elsif $a.starts-with('-') {
@@ -257,12 +391,14 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
             :verbose(%opt<verbose>),
             :preload(%opt<preload>),
             :snapshot(%opt<snapshot>),
+            :snapshot-auto(%opt<snapshot-auto>),
             :force(%opt<force>),
             :debounce($debounce-ms / 1000),
             :ignore(@ignore),
         );
     }
 
+    my $t-start = now;
     ensure-dirs($root);
     my $st = status($root);
     if %opt<verbose> && $st<stale> {
@@ -345,6 +481,11 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
         :host($host),
         :port($port),
         :verbose(%opt<verbose>),
+        :on-request(-> %r {
+            my %row = %r;
+            %row<op> = 'request';
+            Premon::Metrics::append($root, %row);
+        }),
     );
     my $listen-err = '';
     {
@@ -356,6 +497,9 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
     if $listen-err.chars {
         note "[premon] 无法监听 {$host}:{$port}（端口可能已被占用或地址不可用）";
         note "[premon] 可用 --port=auto 自动找空闲端口，或 --port=0 使用随机端口";
+        Premon::Metrics::append($root, %(
+            op => 'degrade', reason => 'listen_failed', detail => $listen-err,
+        ));
         return 1;
     }
 
@@ -363,14 +507,19 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
     my $url = "http://{$host}:{$server.bound-port}/";
     try $runtime.spurt(
         to-json(%(
-            pid        => $*PID,
-            host       => $host,
-            port       => $server.bound-port,
-            url        => $url,
-            app        => $app-path.Str,
-            root       => $root.Str,
-            preload    => %warm<source>,
-            started_at => DateTime.now.Str,
+            pid             => $*PID,
+            host            => $host,
+            port            => $server.bound-port,
+            url             => $url,
+            app             => $app-path.Str,
+            root            => $root.Str,
+            preload         => %warm<source>,
+            preload_modules => @(%warm<modules>).elems,
+            preload_loaded  => @(%warm<loaded>).elems,
+            preload_failed  => @(%warm<failed>),
+            premon_version  => ($Premon::VERSION // '?').Str,
+            raku_version    => $*RAKU.compiler.version.Str,
+            started_at      => DateTime.now.Str,
         ), :sorted-keys),
         :enc('utf8'),
     );
@@ -400,6 +549,21 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
         say '  注意：0.0.0.0 暴露到局域网，仅用于本地开发';
     }
     $*OUT.flush;
+
+    my $startup-ms = ((now - $t-start) * 1000).round(1);
+    Premon::Metrics::append($root, %(
+        op          => 'start',
+        mode        => 'direct',
+        startup_ms  => $startup-ms,
+        preload_ms  => (%warm<preload_ms> // 0),
+        source      => (%warm<source> // 'none'),
+        fallback    => (%warm<fallback> // False) ?? True !! False,
+        reason      => (%warm<reason> // ''),
+        pid         => $*PID,
+    ));
+    say "[premon] 启动耗时 {$startup-ms}ms" if %opt<verbose>;
+    $*OUT.flush if %opt<verbose>;
+    spawn-auto-snapshot($root, :verbose(%opt<verbose>)) if %opt<snapshot-auto>;
     $server.serve;
     0;
 }

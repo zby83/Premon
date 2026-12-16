@@ -36,6 +36,9 @@ our sub lock-file(IO::Path:D $root = $*CWD --> IO::Path:D) is export {
 our sub logs-dir(IO::Path:D $root = $*CWD --> IO::Path:D) is export {
     project-dir($root).add('logs');
 }
+our sub metrics-file(IO::Path:D $root = $*CWD --> IO::Path:D) is export {
+    project-dir($root).add('metrics.jsonl');
+}
 
 our sub ensure-dirs(IO::Path:D $root = $*CWD --> Nil) is export {
     projects-dir.mkdir unless projects-dir.e;

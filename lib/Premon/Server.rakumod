@@ -13,6 +13,7 @@ has Str $.host = '127.0.0.1';
 has Int $.port = 5000;
 has Bool $.verbose = False;
 has &.on-log;
+has &.on-request;
 has Int $.bound-port = 0;
 has $!socket;
 has Bool $!stopping = False;
@@ -118,20 +119,30 @@ method handle-connection($conn --> Nil) {
     return if $raw.elems == 0;
 
     my $res;
+    my %req-info;
+    my $t0 = now;
     {
         my $req = parse-request-bytes($raw);
-        my $t0 = now;
         $res = self.app.handle($req);
+        my $ms = ((now - $t0) * 1000).round(1);
+        %req-info = %(
+            method => $req.method, path => $req.path,
+            status => $res.status, ms => $ms,
+        );
         if $!verbose {
-            my $ms = ((now - $t0) * 1000).round(1);
             self.emit-log("[premon] {$req.method} {$req.path} → {$res.status} ({$ms} ms)");
         }
         CATCH {
             default {
                 my $msg = .message;
                 $res = Response.new(status => 400, body => "400 Bad Request\n$msg\n");
+                %req-info = %(method => '', path => '', status => 400,
+                              ms => ((now - $t0) * 1000).round(1));
             }
         }
+    }
+    if &!on-request.defined && %req-info.elems {
+        try { &!on-request(%req-info) };
     }
     my $out = serialize-response($res);
     $conn.write($out.encode('utf-8'));

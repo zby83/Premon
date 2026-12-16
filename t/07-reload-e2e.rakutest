@@ -2,6 +2,7 @@ use Test;
 use JSON::Fast;
 use Premon::Paths;
 use Premon::Instance;
+use Premon::Metrics;
 use Premon::Server;
 
 my sub rm-rf(IO::Path:D $p) {
@@ -129,6 +130,23 @@ ok @out.join.contains('loaded=1/1'), 'preloaded module reported in startup outpu
 like http-req($port, 'GET', '/'), /'v1-home'/, 'initial response v1';
 like http-req($port, 'GET', '/api/hello/x'), /'Hello, x!'/, 'route param works in worker';
 
+# supervisor 模式指标 + status
+for ^50 {
+    last if read($proj).grep({ ($_<op> // '') eq 'request' }).elems >= 2;
+    sleep 0.1;
+}
+ok read($proj).grep({ ($_<op> // '') eq 'request' }).elems >= 2, 'supervisor records request metrics';
+ok read($proj).grep({ ($_<op> // '') eq 'start' && ($_<mode> // '') eq 'reload-supervisor' }).elems >= 1,
+    'supervisor records start metric';
+chdir $proj;
+my $st-proc = run($raku, $bin, 'status', :out, :err);
+my $st-out = $st-proc.out.slurp(:close);
+my $st-err = $st-proc.err.slurp(:close);
+is $st-proc.exitcode.Int, 0, 'status exits 0 in reload mode';
+like $st-out, /'premon: running'/, 'status reports reload server running';
+like $st-out, /'worker_pid:'/, 'status reports worker pid';
+like $st-out, /'preload: config'/, 'status reports preload source';
+
 # --- 单实例：第二个 --reload 实例应被 supervisor 锁拒绝 ---
 my $p2 = Proc::Async.new($raku, $bin, 'app.raku',
     '--reload', '--port=' ~ $port, '--no-preload', '--no-snapshot');
@@ -149,6 +167,14 @@ ok (%rt2<reloads> // 0) >= 1, 'reload counter incremented';
 ok (%rt2<timings><mode> // '') eq 'warm', 'reload used warm standby';
 ok (%rt2<timings><reload_ms> // 0) > 0, 'reload_ms recorded';
 ok (%rt2<timings><prepare_ms> // 0) > 0, 'prepare_ms recorded';
+for ^50 {
+    last if read($proj).grep({ ($_<op> // '') eq 'reload' }).elems >= 1;
+    sleep 0.1;
+}
+my @reload-rows = read($proj).grep({ ($_<op> // '') eq 'reload' }).List;
+ok @reload-rows.elems >= 1, 'supervisor records reload metric';
+is @reload-rows.tail<mode>, 'warm', 'reload metric mode warm';
+ok (@reload-rows.tail<reload_ms> // 0) > 0, 'reload metric has timing';
 my $worker2 = (%rt2<worker_pid> // 0).Int;
 ok $worker2 != $worker1, 'new worker pid after reload';
 ok pid-alive($worker2), 'new worker alive';
@@ -171,6 +197,12 @@ while now - $t0 < 8 && !@out.join.contains('加载失败') && !@err.join.contain
     sleep 0.2;
 }
 ok @out.join.contains('加载失败') || @err.join.contains('加载失败'), 'bad edit error reported';
+for ^50 {
+    last if read($proj).grep({ ($_<op> // '') eq 'degrade' && ($_<reason> // '') eq 'prepare_failed' }).elems >= 1;
+    sleep 0.1;
+}
+ok read($proj).grep({ ($_<op> // '') eq 'degrade' && ($_<reason> // '') eq 'prepare_failed' }).elems >= 1,
+    'bad edit records prepare_failed degrade metric';
 my %rt-bad = wait-runtime($proj, -> $r { (($r<reloads> // 0).Int == $reloads-before) && ($r<worker_pid> // 0) == $worker2 }, 2);
 is (%rt-bad<worker_pid> // 0).Int, $worker2, 'worker unchanged after bad edit';
 

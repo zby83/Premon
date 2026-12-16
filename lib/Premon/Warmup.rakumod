@@ -84,3 +84,30 @@ our sub warmup(
     %out<failed>  = @failed.List;
     %out;
 }
+
+#| 后台创建 precomp 快照（--snapshot-auto 用；不阻塞服务器启动，失败不影响主流程）。
+our sub spawn-auto-snapshot(IO::Path:D $cwd = $*CWD, Bool:D :$verbose = False --> Nil) is export {
+    Thread.start({
+        try {
+            my @dirs = Precache::Snapshot::precomp-dirs($cwd);
+            if @dirs {
+                my %m = Precache::Snapshot::create-snapshot($cwd, :source<premon-auto>);
+                if $verbose {
+                    note "[premon] 后台已创建 precomp 快照（files={%m<file_count> // 0}, source=premon-auto）";
+                    $*ERR.flush;
+                }
+            }
+            elsif $verbose {
+                note '[premon] 快照自动创建跳过：项目下没有 .precomp 目录';
+                $*ERR.flush;
+            }
+        }
+        CATCH {
+            default {
+                note "[premon] 后台快照创建失败：{.message}" if $verbose;
+                $*ERR.flush if $verbose;
+            }
+        }
+    });
+    Nil;
+}

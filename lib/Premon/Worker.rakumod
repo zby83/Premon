@@ -150,6 +150,15 @@ our sub run-worker(@args --> Int) is export {
                         :app($app-obj), :host($use-host), :port($use-port),
                         :verbose($verbose),
                         :on-log(-> $line { $send.(%(op => 'log', msg => $line)); }),
+                        :on-request(-> %r {
+                            $send.(%(
+                                op => 'request',
+                                method => (%r<method> // ''),
+                                path => (%r<path> // ''),
+                                status => (%r<status> // 0).Int,
+                                ms => (%r<ms> // 0),
+                            ));
+                        }),
                     );
                     $server.listen;
                     CATCH { default { $err = .message; } }

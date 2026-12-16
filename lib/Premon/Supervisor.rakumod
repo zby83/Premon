@@ -17,10 +17,13 @@ unit module Premon::Supervisor;
 
 use JSON::Fast;
 use Precache::Proto;
+use Premon;
 use Premon::Instance;
+use Premon::Metrics;
 use Premon::Paths;
 use Premon::Reloader;
 use Premon::Server;
+use Premon::Warmup;
 
 my sub dbg(Str:D $s --> Nil) {
     if (%*ENV<PREMON_DEBUG> // '') eq '1' {
@@ -46,6 +49,7 @@ our sub run-supervisor(
     Bool:D :$verbose = False,
     Bool:D :$preload = True,
     Bool:D :$snapshot = True,
+    Bool:D :$snapshot-auto = False,
     Bool:D :$force = False,
     Real:D :$debounce = 0.3,
     Real:D :$interval = 0.25,
@@ -162,6 +166,16 @@ our sub run-supervisor(
                 when 'log' {
                     say (%m<msg> // '').Str;
                     $*OUT.flush;
+                }
+                when 'request' {
+                    Premon::Metrics::append($root, %(
+                        op     => 'request',
+                        method => (%m<method> // '').Str,
+                        path   => (%m<path> // '').Str,
+                        status => (%m<status> // 0).Int,
+                        ms     => (%m<ms> // 0),
+                        worker => $wid,
+                    ));
                 }
                 when 'stopped' {
                     %workers{$wid}<stopped> = True;
@@ -428,18 +442,23 @@ our sub run-supervisor(
         my $app-path = $app;
         my $url = "http://{$host}:{$port}/";
         my %info = %(
-            pid          => $*PID,
+            pid            => $*PID,
             supervisor_pid => $*PID,
-            worker_pid   => ($w<pid> // 0).Int,
-            host         => $host,
-            port         => $port,
-            url          => $url,
-            app          => $app-path,
-            root         => $root.Str,
-            preload      => ($pr.defined ?? ($pr<source> // 'none') !! 'none'),
-            started_at   => %runtime-start<started_at>,
-            reloads      => $reloads,
-            timings      => %(%timings),
+            worker_pid     => ($w<pid> // 0).Int,
+            host           => $host,
+            port           => $port,
+            url            => $url,
+            app            => $app-path,
+            root           => $root.Str,
+            preload        => ($pr.defined ?? ($pr<source> // 'none') !! 'none'),
+            preload_modules => ($pr.defined ?? @($pr<modules> // ()).elems !! 0),
+            preload_loaded  => ($pr.defined ?? @($pr<loaded> // ()).elems !! 0),
+            preload_failed  => ($pr.defined ?? @($pr<failed> // ()) !! ()),
+            premon_version => ($Premon::VERSION // '?').Str,
+            raku_version   => $*RAKU.compiler.version.Str,
+            started_at     => %runtime-start<started_at>,
+            reloads        => $reloads,
+            timings        => %(%timings),
         );
         dbg("write-runtime info built");
         if %timings<reload_ms>.defined {
@@ -469,12 +488,20 @@ our sub run-supervisor(
         }
         $print-preload.($wid) if $announce && $preload;
         unless $prepare-worker.($wid, $app-path) {
-            err-note "[premon] 加载应用失败：{$worker-error-msg.($wid)}";
+            my $msg = $worker-error-msg.($wid);
+            err-note "[premon] 加载应用失败：{$msg}";
+            Premon::Metrics::append($root, %(
+                op => 'degrade', reason => 'prepare_failed', detail => $msg,
+            ));
             $discard-worker.($wid);
             return -1;
         }
         unless $listen-worker.($wid) {
-            err-note "[premon] 无法监听 {$host}:{$port}（{$worker-error-msg.($wid)}）";
+            my $msg = $worker-error-msg.($wid);
+            err-note "[premon] 无法监听 {$host}:{$port}（{$msg}）";
+            Premon::Metrics::append($root, %(
+                op => 'degrade', reason => 'listen_failed', detail => $msg,
+            ));
             $discard-worker.($wid);
             return -1;
         }
@@ -522,6 +549,24 @@ our sub run-supervisor(
         ~ "total={%init-timings<startup_ms> // 0}ms）";
     $*OUT.flush;
 
+    {
+        my $pr0 = %workers{$first}<preload_result>;
+        Premon::Metrics::append($root, %(
+            op          => 'start',
+            mode        => 'reload-supervisor',
+            startup_ms  => (%init-timings<startup_ms> // 0),
+            preload_ms  => (%init-timings<preload_ms> // 0),
+            app_load_ms => (%init-timings<app_load_ms> // 0),
+            listen_ms   => (%init-timings<listen_ms> // 0),
+            source      => ($pr0.defined ?? ($pr0<source> // 'none') !! 'none'),
+            fallback    => ($pr0.defined && ($pr0<fallback> // False)) ?? True !! False,
+            reason      => ($pr0.defined ?? ($pr0<reason> // '') !! ''),
+            worker_pid  => (%workers{$first}<pid> // 0).Int,
+        ));
+    }
+
+    spawn-auto-snapshot($root, :verbose($verbose)) if $snapshot-auto;
+
     # 预热 standby（后台异步：下一轮循环连接后发 preload）。
     $standby-id = $spawn-worker.();
 
@@ -558,6 +603,9 @@ our sub run-supervisor(
         unless $prepare-worker.($sid, $app-path) {
             my $msg = $worker-error-msg.($sid);
             err-note "[premon] 新代码加载失败：$msg（旧服务继续运行）";
+            Premon::Metrics::append($root, %(
+                op => 'degrade', reason => 'prepare_failed', detail => $msg,
+            ));
             $discard-worker.($sid);
             $standby-id = Nil;
             return False;
@@ -577,6 +625,9 @@ our sub run-supervisor(
         unless $listen-worker.($sid) {
             my $msg = $worker-error-msg.($sid);
             err-note "[premon] 新 worker 监听失败：$msg";
+            Premon::Metrics::append($root, %(
+                op => 'degrade', reason => 'listen_failed', detail => $msg,
+            ));
             $discard-worker.($sid);
             $standby-id = Nil;
             $current-id = Nil;
@@ -586,6 +637,10 @@ our sub run-supervisor(
                 $current-id = $cold;
                 my %ct = %workers{$cold}<timings> // %();
                 $write-runtime.($cold, $reloads, :timings(%ct));
+                Premon::Metrics::append($root, %(
+                    op => 'degrade', reason => 'reload_fallback_cold',
+                    detail => 'listen 失败后回退冷启 worker',
+                ));
                 say '[premon] 已回退冷启 worker';
                 $standby-id = $spawn-worker.();
             }
@@ -613,6 +668,22 @@ our sub run-supervisor(
             mode        => $mode,
         );
         $write-runtime.($sid, $reloads, :timings(%timings));
+        Premon::Metrics::append($root, %(
+            op          => 'reload',
+            mode        => $mode,
+            prepare_ms  => $prepare-ms,
+            swap_ms     => $swap-ms,
+            reload_ms   => $total-ms,
+            listen_ms   => $listen-ms,
+            reloads     => $reloads,
+            worker_pid  => (%workers{$sid}<pid> // 0).Int,
+        ));
+        if $mode ne 'warm' {
+            Premon::Metrics::append($root, %(
+                op => 'degrade', reason => 'reload_fallback_cold',
+                detail => "standby 未就绪，本次 reload 使用 {$mode}",
+            ));
+        }
         say "[premon] reload #{$reloads} 完成（mode={$mode}, prepare={$prepare-ms}ms, "
             ~ "swap={$swap-ms}ms, total={$total-ms}ms）";
         $*OUT.flush;
@@ -652,6 +723,9 @@ our sub run-supervisor(
         if $current-id.defined && $dead.($current-id) {
             my $code = %workers{$current-id}<exit_code> // '?';
             err-note "[premon] 当前 worker 异常退出（exit {$code}）";
+            Premon::Metrics::append($root, %(
+                op => 'degrade', reason => 'worker_exited', detail => "exit {$code}",
+            ));
             $current-id = Nil;
             my $new = $start-worker.($app, False);
             if $new >= 0 {

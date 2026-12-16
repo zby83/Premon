@@ -165,6 +165,27 @@ our sub claim(IO::Path:D $root = $*CWD, Bool:D :$force = False --> Hash) is expo
     %(ok => True, running => False, pid => $*PID, url => '');
 }
 
+#| runtime.started_at 到现在的秒数（解析失败返回 0）。
+our sub uptime-seconds(%rt --> Int:D) is export {
+    my $s = (%rt<started_at> // '').Str;
+    return 0 unless $s.chars;
+    my $dt = try DateTime.new($s);
+    return 0 unless $dt.defined;
+    my $d = DateTime.now.Instant - $dt.Instant;
+    $d > 0 ?? $d.Int !! 0;
+}
+
+#| 秒数格式化为 1h 2m 3s。
+our sub format-duration(Int:D $secs --> Str:D) is export {
+    my $s = $secs < 0 ?? 0 !! $secs;
+    my $h = $s div 3600;
+    my $m = ($s % 3600) div 60;
+    my $r = $s % 60;
+    return "{$h}h {$m}m {$r}s" if $h > 0;
+    return "{$m}m {$r}s" if $m > 0;
+    "{$r}s";
+}
+
 #| 当前进程退出时释放锁（仅当文件里的 pid 是自己才删）。
 our sub release(IO::Path:D $root = $*CWD --> Nil) is export {
     my $lf = lock-file($root);
