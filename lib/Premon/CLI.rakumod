@@ -8,6 +8,7 @@ use Premon::Paths;
 use Premon::Server;
 use Premon::Warmup;
 use Premon::Supervisor;
+use Premon::Worker;
 
 my sub usage(--> Nil) {
     say q:to/USAGE/;
@@ -117,6 +118,10 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
     }
     my @argv = @args.map(*.Str).List;
 
+    if @argv.elems && @argv[0] eq '--worker' {
+        return Premon::Worker::run-worker(@argv.skip(1).List);
+    }
+
     if @argv.elems == 0 {
         usage();
         return 0;
@@ -126,7 +131,7 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
         return 0;
     }
     if @argv[0] eq any(<version --version>) {
-        say 'Premon 0.2.0';
+        say 'Premon 0.3.0';
         return 0;
     }
     if @argv[0] eq 'snapshot' {
@@ -203,7 +208,7 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
             return 0;
         }
         elsif $a eq '--version' {
-            say 'Premon 0.2.0';
+            say 'Premon 0.3.0';
             return 0;
         }
         elsif $a.starts-with('-') {
@@ -236,18 +241,23 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
     my $host = %opt<host>;
     my $port-opt = %opt<port>;
 
-    # --reload：supervisor 拉起子进程（子进程不带 --reload），监视变更并重启。
+    unless $port-opt eq 'auto' || $port-opt eq '0' || parse-port($port-opt).defined {
+        note "premon: 非法端口 $port-opt";
+        return 2;
+    }
+
+    # --reload：supervisor 持锁 + 预热 standby worker + 蓝绿热切换。
     if %opt<reload> {
-        my $child-program = $program.IO.absolute.Str;
-        my @child = ($*EXECUTABLE.Str, $child-program, $app-path.Str,
-                     '--host=' ~ $host, '--port=' ~ $port-opt);
-        @child.push('--verbose') if %opt<verbose>;
-        @child.push('--no-preload') unless %opt<preload>;
-        @child.push('--no-snapshot') unless %opt<snapshot>;
-        @child.push('--force') if %opt<force>;
         return Premon::Supervisor::run-supervisor(
-            $root, @child,
+            $root,
+            :program($program.IO.absolute.Str),
+            :app($app-path.Str),
+            :host($host),
+            :port-opt($port-opt),
             :verbose(%opt<verbose>),
+            :preload(%opt<preload>),
+            :snapshot(%opt<snapshot>),
+            :force(%opt<force>),
             :debounce($debounce-ms / 1000),
             :ignore(@ignore),
         );

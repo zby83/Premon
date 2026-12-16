@@ -12,6 +12,7 @@ has $.app;
 has Str $.host = '127.0.0.1';
 has Int $.port = 5000;
 has Bool $.verbose = False;
+has &.on-log;
 has Int $.bound-port = 0;
 has $!socket;
 has Bool $!stopping = False;
@@ -30,6 +31,38 @@ method free-port(Str:D $host = '127.0.0.1', Int:D $start = 5000, Int:D $tries = 
         CATCH { default { try $probe.close if $probe.defined; } }
     }
     -1;
+}
+
+#| 解析 --port 选项为具体端口：'auto' 从 5000 递增找空闲，'0' 随机分配，其余按数字。
+method resolve-port(Str:D $host = '127.0.0.1', Str:D $opt = '5000', Int:D $tries = 100 --> Int) {
+    return self.free-port($host, 5000, $tries) if $opt eq 'auto';
+    if $opt eq '0' {
+        my $sock;
+        try {
+            $sock = IO::Socket::INET.new(
+                :listen, :localaddr($host), :localport(0)
+            );
+            my $p = $sock.localport;
+            $sock.close;
+            return $p;
+        }
+        CATCH { default { try $sock.close if $sock.defined; return -1; } }
+    }
+    return -1 unless $opt ~~ /^ \d+ $/;
+    my $p = $opt.Int;
+    return -1 if $p < 0 || $p > 65535;
+    $p;
+}
+
+method emit-log(Str:D $line --> Nil) {
+    if &!on-log.defined {
+        &!on-log($line);
+    }
+    else {
+        say $line;
+        $*OUT.flush;
+    }
+    Nil;
 }
 
 my sub find-header-end(Buf:D $b --> Int) {
@@ -91,8 +124,7 @@ method handle-connection($conn --> Nil) {
         $res = self.app.handle($req);
         if $!verbose {
             my $ms = ((now - $t0) * 1000).round(1);
-            say "[premon] {$req.method} {$req.path} → {$res.status} ({$ms} ms)";
-            $*OUT.flush;
+            self.emit-log("[premon] {$req.method} {$req.path} → {$res.status} ({$ms} ms)");
         }
         CATCH {
             default {
@@ -125,7 +157,7 @@ method serve(--> Nil) {
             self.handle-connection($conn);
             CATCH {
                 default {
-                    note "[premon] connection error: {.message}" if $!verbose;
+                    self.emit-log("[premon] connection error: {.message}") if $!verbose;
                 }
             }
         }

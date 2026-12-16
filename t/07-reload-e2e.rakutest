@@ -1,0 +1,195 @@
+use Test;
+use JSON::Fast;
+use Premon::Paths;
+use Premon::Instance;
+use Premon::Server;
+
+my sub rm-rf(IO::Path:D $p) {
+    return unless $p.e;
+    if $p.d {
+        for $p.dir.List -> $c { rm-rf($c) }
+        try $p.rmdir;
+    }
+    else { try $p.unlink }
+}
+
+my $base = $*PROGRAM.IO.parent.parent.add('.premon-test-reload-' ~ $*PID).absolute.IO;
+$base.mkdir unless $base.e;
+my $old-cwd = $*CWD;
+my $old-home = %*ENV<PREMON_HOME>;
+my $old-pc = %*ENV<PRECACHE_HOME>;
+
+%*ENV<PREMON_HOME> = $base.add('home').Str;
+%*ENV<PRECACHE_HOME> = $base.add('pchome').Str;
+
+my $bin = $*PROGRAM.IO.parent.parent.add('bin').add('premon').absolute.Str;
+my $raku = $*EXECUTABLE.Str;
+my $proj = $base.add('proj');
+$proj.mkdir unless $proj.e;
+my $app-file = $proj.add('app.raku');
+
+my $app-template = q:to/APP/;
+use Premon::App;
+my $app = Premon::App.new;
+$app.get('/', -> $req, %params { 'v1-home' });
+$app.get('/api/hello/:name', -> $req, %params { %( message => "Hello, %params<name>!" ) });
+$app;
+APP
+$app-file.spurt($app-template);
+$proj.add('precache.json').spurt(to-json(%(
+    preload => ['JSON::Fast'],
+)));
+
+my $port = Premon::Server.free-port('127.0.0.1', 5500, 200);
+ok $port > 0, 'found free port for reload test';
+
+my @procs;
+my $supervisor-pid = 0;
+
+my sub wait-runtime(IO::Path $dir, &pred, Numeric $timeout = 15, Str $what = 'runtime') {
+    my $rf = runtime-file($dir);
+    my $t0 = now;
+    while now - $t0 < $timeout {
+        if $rf.e {
+            my $j = try from-json($rf.slurp(:enc('utf8')));
+            if $j.defined && $j ~~ Hash && &pred(%($j)) {
+                return %($j);
+            }
+        }
+        sleep 0.1;
+    }
+    %();
+}
+
+my sub http-req(Int $port, Str $method, Str $path) {
+    my $s = IO::Socket::INET.new(:host<127.0.0.1>, :port($port));
+    $s.print("$method $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n");
+    my $resp = '';
+    while my $chunk = $s.recv(8192) {
+        last unless $chunk.chars;
+        $resp ~= $chunk;
+    }
+    $s.close;
+    $resp;
+}
+
+my sub wait-get(Int $port, Str $path, Str $want, Numeric $timeout = 10) {
+    my $t0 = now;
+    my $last = '';
+    while now - $t0 < $timeout {
+        try {
+            $last = http-req($port, 'GET', $path);
+            return $last if $last.contains($want);
+        }
+        sleep 0.15;
+    }
+    $last;
+}
+
+END {
+    chdir $old-cwd;
+    for @procs -> $p { try { $p<proc>.kill } }
+    if $supervisor-pid > 0 {
+        terminate($supervisor-pid);
+    }
+    rm-rf($base);
+    if $old-home.defined { %*ENV<PREMON_HOME> = $old-home }
+    else { %*ENV<PREMON_HOME>:delete }
+    if $old-pc.defined { %*ENV<PRECACHE_HOME> = $old-pc }
+    else { %*ENV<PRECACHE_HOME>:delete }
+}
+
+# --- 启动 supervisor + current worker + standby ---
+chdir $proj;
+my $p = Proc::Async.new($raku, $bin, 'app.raku',
+    '--reload', '--port=' ~ $port, '--debounce-ms=100', '--verbose',
+    '--no-snapshot');
+my @out;
+my @err;
+$p.stdout.tap(-> $s { @out.push($s) });
+$p.stderr.tap(-> $s { @err.push($s) });
+my $done = $p.start;
+@procs.push(%( proc => $p, done => $done ));
+
+my %rt = wait-runtime($proj, -> $r { ($r<port> // 0) == $port && ($r<reloads> // -1) == 0 && ($r<worker_pid> // 0) > 0 });
+ok %rt<port> == $port, 'supervisor wrote runtime with expected port';
+$supervisor-pid = (%rt<pid> // 0).Int;
+ok pid-alive($supervisor-pid), 'supervisor pid alive';
+my $worker1 = (%rt<worker_pid> // 0).Int;
+ok pid-alive($worker1), 'initial worker pid alive';
+ok %rt<timings><startup_ms>.defined, 'startup timings recorded';
+ok %rt<timings><preload_ms>.defined, 'preload timing recorded';
+is %rt<preload>, 'config', 'preload source config applied in worker';
+for ^100 {
+    last if @out.join.contains('loaded=1/1');
+    sleep 0.05;
+}
+ok @out.join.contains('loaded=1/1'), 'preloaded module reported in startup output';
+
+like http-req($port, 'GET', '/'), /'v1-home'/, 'initial response v1';
+like http-req($port, 'GET', '/api/hello/x'), /'Hello, x!'/, 'route param works in worker';
+
+# --- 单实例：第二个 --reload 实例应被 supervisor 锁拒绝 ---
+my $p2 = Proc::Async.new($raku, $bin, 'app.raku',
+    '--reload', '--port=' ~ $port, '--no-preload', '--no-snapshot');
+my @out2; my @err2;
+$p2.stdout.tap(-> $s { @out2.push($s) });
+$p2.stderr.tap(-> $s { @err2.push($s) });
+my $res2 = await $p2.start;
+is $res2.exitcode, 1, 'second reload instance rejected';
+like @err2.join, /'已在运行'/, 'second reload instance explains lock conflict';
+like http-req($port, 'GET', '/'), /'v1-home'/, 'first server unaffected';
+
+# --- 热重载：改代码 → standby 预热命中 → 切换 ---
+$app-file.spurt($app-template.subst("'v1-home'", "'v2-home'"));
+my $r2 = wait-get($port, '/', 'v2-home', 10);
+like $r2, /'v2-home'/, 'reload serves v2';
+my %rt2 = wait-runtime($proj, -> $r { ($r<reloads> // 0) >= 1 && ($r<worker_pid> // 0) != $worker1 }, 8);
+ok (%rt2<reloads> // 0) >= 1, 'reload counter incremented';
+ok (%rt2<timings><mode> // '') eq 'warm', 'reload used warm standby';
+ok (%rt2<timings><reload_ms> // 0) > 0, 'reload_ms recorded';
+ok (%rt2<timings><prepare_ms> // 0) > 0, 'prepare_ms recorded';
+my $worker2 = (%rt2<worker_pid> // 0).Int;
+ok $worker2 != $worker1, 'new worker pid after reload';
+ok pid-alive($worker2), 'new worker alive';
+for ^30 {
+    last unless pid-alive($worker1);
+    sleep 0.1;
+}
+nok pid-alive($worker1), 'old worker exited after swap';
+is (%rt2<pid> // 0).Int, $supervisor-pid, 'supervisor pid unchanged in runtime';
+like http-req($port, 'GET', '/api/hello/y'), /'Hello, y!'/, 'new worker still serves routes';
+
+# --- 坏代码：prepare 失败，旧服务继续运行 ---
+my $reloads-before = (%rt2<reloads> // 0).Int;
+$app-file.spurt("use Premon::App;\ndie 'broken-app';\n");
+sleep 1.5;
+like http-req($port, 'GET', '/'), /'v2-home'/, 'old server still serves after bad edit';
+# 等待 supervisor 输出加载失败日志
+my $t0 = now;
+while now - $t0 < 8 && !@out.join.contains('加载失败') && !@err.join.contains('加载失败') {
+    sleep 0.2;
+}
+ok @out.join.contains('加载失败') || @err.join.contains('加载失败'), 'bad edit error reported';
+my %rt-bad = wait-runtime($proj, -> $r { (($r<reloads> // 0).Int == $reloads-before) && ($r<worker_pid> // 0) == $worker2 }, 2);
+is (%rt-bad<worker_pid> // 0).Int, $worker2, 'worker unchanged after bad edit';
+
+# --- 修复后继续 reload ---
+$app-file.spurt($app-template.subst("'v1-home'", "'v3-home'"));
+my $r3 = wait-get($port, '/', 'v3-home', 10);
+like $r3, /'v3-home'/, 'reload recovers after fixing app';
+my %rt3 = wait-runtime($proj, -> $r { ($r<reloads> // 0).Int >= $reloads-before + 1 }, 8);
+ok (%rt3<reloads> // 0).Int >= $reloads-before + 1, 'reload counter incremented after recovery';
+my $worker3 = (%rt3<worker_pid> // 0).Int;
+ok $worker3 != $worker2, 'new worker after recovery reload';
+
+# --- 杀 supervisor：worker 因 IPC 断开自动退出 ---
+try { $p.kill };
+await Promise.anyof($done, Promise.in(3));
+for ^50 {
+    last unless pid-alive($worker3);
+    sleep 0.1;
+}
+nok pid-alive($worker3), 'worker self-exits when supervisor dies';
+
+done-testing;
