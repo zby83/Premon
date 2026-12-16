@@ -2,7 +2,16 @@
 
 **Preload + Daemon 的 Raku 自启开发服务器**，以 [Precache](../Precache) 的预加载 / precomp 快照 / 帧协议为底座，定位类似 Flask 自带开发服务器：一条命令启动、打印 URL、可选 `--reload` 自动重启。
 
-当前版本 **0.5.0**（Step 4：`Premon::Adapter` 框架适配层 + FireFly 适配 + 静态文件 + `--debug` 富错误页）。
+当前版本 **0.6.0**（Step 5：文档/打包/发布整理；已覆盖 Step 1–4 的稳定化、预热蓝绿热切换、运维诊断与框架适配层）。设计见 [`docs/DESIGN.md`](docs/DESIGN.md)，交接见 [`docs/HANDOFF.md`](docs/HANDOFF.md)，历史见 [`Changes`](Changes)。
+
+## 安装
+
+```powershell
+# 已发布到 zef 生态（42.zef.pm）
+zef install Premon
+```
+
+本地仓库开发时 `bin/premon` 会自动尝试加载 `../Precache/lib`，也可直接用 `raku -Ilib -I../Precache/lib bin/premon ...`。
 
 ## 快速开始
 

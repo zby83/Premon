@@ -1,0 +1,38 @@
+Revision history for Premon
+
+0.6.0  2026-12-16
+    - Step 5：文档/打包/发布整理
+    - 增加 docs/DESIGN.md、docs/HANDOFF.md、Changes
+    - META6：版本 0.6.0，依赖约束 Precache:ver<0.8.0+>，test-depends FireFly
+    - raku-pm check . --remote 通过；publish --remote --dry 通过
+    - 已发布 zef：Premon:ver<0.6.0>:auth<zef:skyter10086>（42.zef.pm success=true）
+
+0.5.0  2026-12-16
+    - Step 4：Premon::Adapter 接口 + auto-wrap
+    - Premon::Adapter::Callable、Premon::Adapter::FireFly
+    - --static=DIR 开发静态文件服务
+    - --debug（= --reload --verbose）+ HTML 富错误页 + console traceback
+    - examples/firefly 示例；t/10、t/11 测试
+
+0.4.0  2026-12-16
+    - Step 3：premon status / stop / doctor / doctor --why / doctor --gc
+    - Premon::Metrics 项目级 metrics.jsonl（start/reload/request/degrade）
+    - --snapshot-auto 后台创建 precomp 快照
+    - Reku reach 集成与 fallback 原因显示测试；t/08、t/09
+
+0.3.0  2026-12-16
+    - Step 2：预热 standby worker + Precache::Proto 蓝绿热切换
+    - Premon::Worker 常驻 worker（events/commands 双单向 IPC）
+    - 坏代码加载失败保留旧服务；耗时记录 timings / reloads
+    - t/07 reload 端到端测试
+
+0.2.0  2026-12-16
+    - Step 1：项目级单实例锁 / runtime 隔离 / pid 存活检测 / 残留清理
+    - 端口冲突报错、--port=auto、--force
+    - Ctrl-C/SIGTERM 清理；--reload 防抖、--ignore
+    - t/05、t/06 测试
+
+0.1.0  2026-12-16
+    - 初始骨架：CLI、HTTP、App 路由、同步 Server、Warmup（Precache::Preload/Snapshot）
+    - Reloader / Supervisor 子进程重启、快照子命令
+    - t/01 ~ t/04 测试

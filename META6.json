@@ -1,6 +1,6 @@
 {
   "name": "Premon",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "auth": "zef:skyter10086",
   "authors": [
     "zef:skyter10086"
@@ -12,12 +12,12 @@
     "bin/premon"
   ],
   "depends": [
-    "Precache",
+    "Precache:ver<0.8.0+>",
     "JSON::Fast"
   ],
   "test-depends": [
     "Test",
-    "FireFly"
+    "FireFly:ver<1.17.1+>"
   ],
   "provides": {
     "Premon": "lib/Premon.rakumod",

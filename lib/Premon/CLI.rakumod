@@ -256,7 +256,7 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
         return 0;
     }
     if @argv[0] eq any(<version --version>) {
-        say 'Premon 0.5.0';
+        say 'Premon 0.6.0';
         return 0;
     }
     if @argv[0] eq 'snapshot' {
@@ -359,7 +359,7 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
             return 0;
         }
         elsif $a eq '--version' {
-            say 'Premon 0.5.0';
+            say 'Premon 0.6.0';
             return 0;
         }
         elsif $a.starts-with('-') {
