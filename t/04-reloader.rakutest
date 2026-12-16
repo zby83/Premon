@@ -1,0 +1,23 @@
+use Test;
+use Premon::Reloader;
+
+my %a = 'a.raku' => '1:2', 'b.raku' => '2:2';
+my %b = 'a.raku' => '1:3', 'c.raku' => '3:3';
+is-deeply diff-snapshot(%a, %b).List, ('a.raku', 'b.raku', 'c.raku'),
+    'diff detects changed, removed and added files';
+is-deeply diff-snapshot(%a, %a).List, (), 'identical snapshots have no diff';
+
+my $tmp = $*PROGRAM.IO.parent.parent.add('.premon-reload-test-' ~ $*PID).absolute.IO;
+$tmp.mkdir unless $tmp.e;
+END {
+    for $tmp.dir.List -> $p { try $p.unlink }
+    try $tmp.rmdir;
+}
+$tmp.add('x.rakumod').spurt('unit module X;');
+my %s1 = watch-snapshot($tmp);
+ok %s1{'x.rakumod'}.defined, 'watch-snapshot includes raku source';
+$tmp.add('ignored.txt').spurt('nope');
+my %s2 = watch-snapshot($tmp);
+is %s2.elems, %s1.elems, 'non-raku file ignored';
+
+done-testing;

@@ -1,0 +1,9 @@
+#!/usr/bin/env raku
+# Premon CLI 入口：只做模块搜索路径准备 + 转发到 Premon::CLI。
+
+use lib $?FILE.IO.parent.parent.add('lib').Str;
+use lib $?FILE.IO.parent.parent.parent.add('Precache').add('lib').Str;
+
+use Premon::CLI;
+
+exit run-cli(@*ARGS, :program($*PROGRAM.absolute.Str));

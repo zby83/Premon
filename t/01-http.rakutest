@@ -1,0 +1,43 @@
+use Test;
+use Premon::HTTP;
+
+my $raw = "GET /hello/world?x=1&y=hi%20there HTTP/1.1\r\n"
+        ~ "Host: 127.0.0.1:5000\r\n"
+        ~ "X-Test: abc\r\n"
+        ~ "Content-Length: 4\r\n\r\n"
+        ~ "body";
+my $req = parse-request($raw);
+is $req.method, 'GET', 'method parsed';
+is $req.path, '/hello/world', 'path parsed without query';
+is $req.query<y>, 'hi there', 'query percent-decoded';
+is $req.header('x-test'), 'abc', 'header lookup case-insensitive';
+is $req.body, 'body', 'body parsed';
+
+my $post = parse-request(
+    "POST /echo HTTP/1.1\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello"
+);
+is $post.method, 'POST', 'POST method';
+is $post.body, 'hello', 'POST body';
+is $post.header('content-type'), 'text/plain', 'content-type header';
+
+# UTF-8 body over raw bytes
+my $body = '你好';
+my $bytes = Buf.new;
+$bytes.append("POST /u HTTP/1.1\r\nContent-Length: {$body.encode('utf-8').bytes}\r\n\r\n".encode('utf-8'));
+$bytes.append($body.encode('utf-8'));
+my $u = parse-request-bytes($bytes);
+is $u.body, $body, 'UTF-8 body parsed from bytes';
+
+my $res = Response.new(status => 201, body => 'created',
+    headers => %('Content-Type' => 'text/plain'));
+my $out = serialize-response($res);
+like $out, /^ 'HTTP/1.1 201 Created'/, 'status line';
+like $out, /'Content-Type: text/plain'/, 'custom content type';
+like $out, /'Content-Length: 7'/, 'content length';
+like $out, /'Connection: close'/, 'connection close';
+
+my $json = Response.new(body => '{"ok":true}',
+    headers => %('Content-Type' => 'application/json'));
+like serialize-response($json), /'Content-Type: application/json'/, 'json header preserved';
+
+done-testing;

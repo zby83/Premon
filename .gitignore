@@ -1,0 +1,4 @@
+/.premon/
+.premon-test-*/
+.precomp/
+*.log

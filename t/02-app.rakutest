@@ -1,0 +1,57 @@
+use Test;
+use Premon::App;
+use Premon::HTTP;
+
+my $app = Premon::App.new;
+$app.get('/', -> $req, %params { 'home' });
+$app.get('/users/:id', -> $req, %params { "user %params<id>" });
+$app.get('/boom', -> $req, %params { die 'kaboom' });
+$app.post('/json', -> $req, %params { %( got => $req.body ) });
+$app.get('/custom', -> $req, %params {
+    Premon::HTTP::Response.new(status => 203, body => 'custom');
+});
+
+my $r1 = $app.handle(Request.new(:method<GET>, :path</>));
+is $r1.status, 200, 'root 200';
+is $r1.body, 'home', 'root body';
+
+my $r2 = $app.handle(Request.new(:method<GET>, :path</users/42>));
+is $r2.body, 'user 42', 'route param captured';
+
+my $r3 = $app.handle(Request.new(:method<GET>, :path</missing>));
+is $r3.status, 404, 'unknown path 404';
+
+my $r4 = $app.handle(Request.new(:method<POST>, :path</>));
+is $r4.status, 405, 'wrong method 405';
+
+my $r5 = $app.handle(Request.new(:method<POST>, :path</json>, :body<abc>));
+is $r5.status, 200, 'associative returned as json';
+like $r5.header('content-type'), /'application/json'/, 'json content type';
+like $r5.body, /'"got":"abc"'/, 'json body encoded';
+
+my $r6 = $app.handle(Request.new(:method<GET>, :path</boom>));
+is $r6.status, 500, 'handler exception -> 500';
+like $r6.body, /'kaboom'/, 'error message present';
+
+my $r7 = $app.handle(Request.new(:method<GET>, :path</custom>));
+is $r7.status, 203, 'Response passthrough status';
+is $r7.body, 'custom', 'Response passthrough body';
+
+# on-error hook
+my $app2 = Premon::App.new;
+$app2.on-error(-> $req, $ex {
+    Premon::HTTP::Response.new(status => 418, body => "handled: {$ex.message}");
+});
+$app2.get('/bad', -> $req, %params { die 'oops' });
+my $r8 = $app2.handle(Request.new(:method<GET>, :path</bad>));
+is $r8.status, 418, 'on-error hook status';
+like $r8.body, /'handled: oops'/, 'on-error hook body';
+
+# fallback
+my $app3 = Premon::App.new;
+$app3.fallback(-> $req, %params { 'fallback:' ~ $req.path });
+my $r9 = $app3.handle(Request.new(:method<GET>, :path</nope>));
+is $r9.status, 200, 'fallback status';
+is $r9.body, 'fallback:/nope', 'fallback body';
+
+done-testing;

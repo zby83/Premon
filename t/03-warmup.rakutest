@@ -1,0 +1,52 @@
+use Test;
+use JSON::Fast;
+use Premon::Warmup;
+
+my sub rm-rf(IO::Path:D $p) {
+    return unless $p.e;
+    if $p.d {
+        for $p.dir.List -> $c { rm-rf($c) }
+        try $p.rmdir;
+    }
+    else {
+        try $p.unlink;
+    }
+}
+
+my $tmp = $*PROGRAM.IO.parent.parent.add('.premon-test-' ~ $*PID).absolute.IO;
+$tmp.mkdir unless $tmp.e;
+END { rm-rf($tmp) }
+
+my $lib = $tmp.add('lib');
+$lib.mkdir unless $lib.e;
+$lib.add('DemoPremonMod.rakumod').spurt(q:to/MOD/);
+unit module DemoPremonMod;
+our sub greeting { 'hi from premon demo' }
+MOD
+
+$tmp.add('precache.json').spurt(to-json(%(
+    include => ['lib'],
+    preload => ['DemoPremonMod'],
+)));
+
+my %w = warmup(:cwd($tmp), :restore-snapshot(False));
+is %w<source>, 'config', 'preload source config';
+is-deeply %w<loaded>.List, ('DemoPremonMod',), 'module preloaded';
+is-deeply %w<failed>.List, (), 'no failed modules';
+ok %w<include>.List.grep(*.ends-with('lib')), 'include dir returned';
+
+# missing module doesn't die
+$tmp.add('precache.json').spurt(to-json(%(
+    include => ['lib'],
+    preload => ['NoSuchPremonModule999'],
+)));
+my %w2 = warmup(:cwd($tmp), :restore-snapshot(False));
+is-deeply %w2<loaded>.List, (), 'no module loaded';
+is-deeply %w2<failed>.List, ('NoSuchPremonModule999',), 'missing module recorded as failed';
+
+# disabled warmup returns neutral result
+my %w3 = warmup(:cwd($tmp), :enabled(False), :restore-snapshot(False));
+is %w3<source>, 'none', 'disabled warmup source none';
+is-deeply %w3<modules>.List, (), 'disabled warmup no modules';
+
+done-testing;
