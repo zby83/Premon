@@ -2,7 +2,7 @@
 
 **Preload + Daemon 的 Raku 自启开发服务器**，以 [Precache](../Precache) 的预加载 / precomp 快照 / 帧协议为底座，定位类似 Flask 自带开发服务器：一条命令启动、打印 URL、可选 `--reload` 自动重启。
 
-当前版本 **0.4.0**（Step 3：`status` / `stop` / `doctor`、项目级 metrics、`--snapshot-auto`、Reku reach 验证）。
+当前版本 **0.5.0**（Step 4：`Premon::Adapter` 框架适配层 + FireFly 适配 + 静态文件 + `--debug` 富错误页）。
 
 ## 快速开始
 
@@ -21,6 +21,10 @@ curl -X POST -d "hi" http://127.0.0.1:5000/echo
 # 预热 standby + 热切换（防抖 300ms；忽略 dist/tmp 目录）
 C:/rakudo/bin/raku.exe bin/premon examples/app.raku --port=5000 --reload --ignore=dist,tmp
 
+# FireFly 应用：直接返回 FireFly::App，自动适配，无需手写 Premon::App
+cd examples\firefly
+C:/rakudo/bin/raku.exe ..\..\bin\premon app.raku --port=5000 --static=public --debug
+
 # 运维/诊断
 C:/rakudo/bin/raku.exe bin/premon status
 C:/rakudo/bin/raku.exe bin/premon doctor
@@ -38,9 +42,80 @@ C:/rakudo/bin/raku.exe bin/premon stop
 | `--ignore=PATTERN` | 忽略监视的目录名或相对路径，可逗号分隔或重复指定 |
 | `--debounce-ms=N` | reload 防抖毫秒数，默认 `300` |
 | `--snapshot-auto` | 首次成功启动后在后台创建 precomp 快照（source=premon-auto） |
+| `--static=DIR` | 开发静态文件服务（命中 DIR 内文件优先，否则回原应用） |
+| `--debug` | 等价于 `--reload --verbose` |
 | `--force` | 终止同一项目已有实例后再启动 |
 | `--verbose` | 打印请求日志、standby 预热与启动细节 |
 | `--no-preload` / `--no-snapshot` | 跳过 Precache 预加载 / 快照恢复 |
+
+## 框架适配层（Step 4）
+
+应用脚本最后返回以下任意一种对象，CLI/Worker 会自动 `Premon::Adapter::auto-wrap`：
+
+- `Premon::App` 实例：直接使用
+- `Callable`（`-> $req, %params { ... }` 或单参 `-> $req { ... }`）：经 `Premon::Adapter::Callable` 包装
+- `FireFly::App` 实例：经 `Premon::Adapter::FireFly` 包装
+- 其它带 `handle` + `as-transform` 的框架对象：按 FireFly/Cro 风格适配
+
+### Premon::Adapter 接口
+
+```raku
+role Adapter {
+    method framework-name(--> Str:D)
+    method to-framework-request(Request:D $req)
+    method handle-framework($framework-app, $framework-request)
+    method to-premon-response($framework-response, Request:D $req --> Response:D)
+    method on-load($framework-app --> Nil)     # 生命周期钩子
+    method on-stop($framework-app --> Nil)     # 生命周期钩子
+    method adapt($framework-app --> Premon::App:D)   # 默认：所有请求交给框架
+}
+```
+
+`Premon::Adapter::FireFly`：
+- 请求映射：`Premon::HTTP::Request` → `Cro::HTTP::Request` + body `Buf`（保留原始 target/query、headers）
+- 响应映射：`Cro::HTTP::Response` → await body → `Premon::HTTP::Response`
+- 保留多值响应头（如多个 `Set-Cookie`）
+- 不硬依赖 FireFly/Cro：基础模块可独立加载，只有检测到 FireFly 应用时才 `require` 适配器与 `Cro::HTTP::Request`
+
+### FireFly 示例
+
+见 [`examples/firefly/`](examples/firefly/)：
+
+```raku
+use FireFly::App;
+
+my $app = App.new;
+$app.add('GET', '/api/hello/{name:alpha}', -> $ctx {
+    $ctx.json({ message => "Hello, {$ctx.params<name>}!" });
+});
+$app;
+```
+
+配套 `precache.json`：
+
+```json
+{ "preload": ["FireFly::App"] }
+```
+
+### 开发体验
+
+- `--static=DIR`：开发用静态文件服务（GET/HEAD；目录自动 `index.html`；拒绝 `..` 目录穿越；常见文本资源带 Content-Type）
+- 富错误页：handler / fallback 抛异常时返回带 HTML 样式、转义后的错误消息与 backtrace 的 500 页面，同时把 traceback 输出到 stderr/终端
+- `--debug`：等价 `--reload --verbose`
+
+## 应用脚本约定
+
+```raku
+use Premon::App;
+
+my $app = Premon::App.new;
+$app.get('/', -> $req, %params { 'hello' });
+$app.get('/users/:id', -> $req, %params { "user %params<id>" });
+$app.post('/echo', -> $req, %params { %( body => $req.body ) });   # Associative → JSON
+$app;
+```
+
+handler 返回值：`Premon::HTTP::Response` 原样使用；Associative 转 JSON；字符串按 `text/html; charset=utf-8` 返回；`Nil` 为 204。无路由返回 404，路径命中但方法不匹配返回 405，handler 抛异常返回 500 富错误页（自定义 `on-error` 优先）。
 
 ## 运维命令（Step 3）
 
@@ -57,28 +132,12 @@ premon snapshot create|restore|list|gc ...
 - `stop` 幂等：未运行时返回 0；存在残留 runtime/lock 时自动清理。
 - `doctor --why` 遵守证据纪律：没有负面证据时明确输出“没有发现降级/异常证据”。
 
-## 应用脚本约定
-
-脚本最后返回一个 `Premon::App` 实例：
-
-```raku
-use Premon::App;
-
-my $app = Premon::App.new;
-$app.get('/', -> $req, %params { 'hello' });
-$app.get('/users/:id', -> $req, %params { "user %params<id>" });
-$app.post('/echo', -> $req, %params { %( body => $req.body ) });   # Associative → JSON
-$app;
-```
-
-handler 返回值：`Premon::HTTP::Response` 原样使用；Associative 转 JSON；字符串按 `text/html; charset=utf-8` 返回；`Nil` 为 204。无路由返回 404，路径命中但方法不匹配返回 405，handler 抛异常返回 500。
-
 ## 架构
 
 ```text
 无 --reload：
   premon app.raku
-    └─ 当前进程：claim 锁 → Warmup → EVALFILE app.raku → Premon::Server.serve
+    └─ 当前进程：claim 锁 → Warmup → EVALFILE app.raku → Adapter auto-wrap → Server.serve
 
 --reload（Step 2 蓝绿热切换）：
   supervisor（持锁 / 写 runtime / 轮询文件 / 管理 IPC）
@@ -164,12 +223,18 @@ supervisor 为每个 worker 开两个单向 loopback TCP 连接：
 ```text
 Premon/
 ├── bin/premon                     CLI 入口
-├── examples/app.raku              最小示例应用
+├── examples/
+│   ├── app.raku                   Premon::App 最小示例
+│   └── firefly/                   FireFly 适配示例（app.raku / precache.json / public/）
 ├── lib/Premon.rakumod             顶层元信息
 └── lib/Premon/
     ├── CLI.rakumod                参数解析 / 启动流程 / status / stop / doctor / snapshot
-    ├── HTTP.rakumod               请求解析 + 响应序列化
-    ├── App.rakumod                路由表与 handler 分发
+    ├── HTTP.rakumod               请求解析（保留 target）+ 响应序列化（多值头）
+    ├── App.rakumod                路由表 / handler 分发 / 富错误页
+    ├── Adapter.rakumod            Adapter 角色接口 + auto-wrap
+    ├── Adapter/Callable.rakumod   Callable handler 适配器
+    ├── Adapter/FireFly.rakumod    FireFly/Cro 适配器（按需 require）
+    ├── Static.rakumod             开发静态文件服务 / wrap-static
     ├── Server.rakumod             同步 HTTP 开发服务器 + log/request 回调 + 端口解析
     ├── Warmup.rakumod             包装 Precache::Preload + Snapshot + 后台自动快照
     ├── Reloader.rakumod           源文件快照、差量、ignore
@@ -186,6 +251,8 @@ Premon/
 - 只面向**本地开发**：HTTP 单线程串行处理、`Connection: close`、无生产级并发/安全加固。
 - 蓝绿切换会先停旧 worker 再让 standby 绑定同端口，中间有短暂切换窗口（通常几十毫秒）；后续可探索端口复用/平滑切换。
 - `premon stop` 在 Windows 下用 taskkill 树终止（worker 依赖 IPC 断开自清理）；Unix 下发 SIGTERM 走 supervisor 信号清理路径。
+- 静态文件当前面向开发文本资源（HTML/CSS/JS/JSON/SVG 等），未做生产缓存/ETag/压缩。
+- FireFly 适配保留常规请求/响应、query/body/Set-Cookie；WebSocket/SSE/gRPC 等升级或流式长连接不在当前同步开发服务器范围内。
 - `--host=0.0.0.0` 会暴露到局域网，仅用于本地开发。
 
 ## 测试
@@ -200,4 +267,6 @@ C:/rakudo/bin/raku.exe -Ilib -I../Precache/lib t/06-cli-e2e.rakutest
 C:/rakudo/bin/raku.exe -Ilib -I../Precache/lib t/07-reload-e2e.rakutest
 C:/rakudo/bin/raku.exe -Ilib -I../Precache/lib t/08-metrics-doctor.rakutest
 C:/rakudo/bin/raku.exe -Ilib -I../Precache/lib t/09-ops-e2e.rakutest
+C:/rakudo/bin/raku.exe -Ilib -I../Precache/lib t/10-adapter.rakutest
+C:/rakudo/bin/raku.exe -Ilib -I../Precache/lib t/11-firefly-e2e.rakutest
 ```

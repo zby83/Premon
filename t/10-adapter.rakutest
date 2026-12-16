@@ -1,0 +1,134 @@
+use Test;
+use JSON::Fast;
+use Premon::HTTP;
+use Premon::App;
+use Premon::Adapter;
+use Premon::Adapter::Callable;
+use Premon::Static;
+require FireFly::App;
+
+my sub rm-tree(IO::Path:D $p) {
+    return unless $p.e;
+    if $p.d {
+        for $p.dir.List -> $c { rm-tree($c) }
+        try $p.rmdir;
+    }
+    else { try $p.unlink }
+}
+
+# --- HTTP target 保留 query ---
+my $preq = parse-request("GET /hello/raku?greeting=hi HTTP/1.1\r\nHost: x\r\n\r\n");
+is $preq.target, '/hello/raku?greeting=hi', 'Request target keeps raw query';
+
+# --- Callable adapter ---
+my $capp1 = Premon::Adapter::auto-wrap(-> $req, %params { 'call-two' });
+is $capp1.^name, 'Premon::App', 'callable wrapped into Premon::App';
+my $cres1 = $capp1.handle($preq);
+is $cres1.status, 200, 'callable adapter status';
+is $cres1.body, 'call-two', 'callable two-arg handler';
+
+my $capp2 = Premon::Adapter::auto-wrap(-> $req { %( path => $req.path ) });
+my $cres2 = $capp2.handle(Request.new(:method<GET>, :path</api>));
+like $cres2.header('content-type'), /'application/json'/, 'callable returns json';
+is from-json($cres2.body)<path>, '/api', 'callable json body';
+
+my $capp3 = Premon::Adapter::auto-wrap(-> $req, %params { Response.new(status => 201, body => 'made') });
+my $cres3 = $capp3.handle($preq);
+is $cres3.status, 201, 'callable returns Response';
+
+throws-like { Premon::Adapter::auto-wrap(42) }, Exception, 'auto-wrap rejects unknown object';
+
+# --- Static files ---
+my $base = $*PROGRAM.IO.parent.parent.add('.premon-test-adapter-' ~ $*PID).absolute.IO;
+$base.mkdir unless $base.e;
+END { rm-tree($base) }
+my $pub = $base.add('public');
+$pub.mkdir unless $pub.e;
+$pub.add('index.html').spurt('<h1>static index</h1>');
+$pub.add('style.css').spurt('body { color: red }');
+my $sub = $pub.add('docs');
+$sub.mkdir unless $sub.e;
+$sub.add('index.html').spurt('docs index');
+$base.add('secret.txt').spurt('top-secret');
+
+my $app = Premon::App.new;
+$app.get('/', -> $req, %params { 'app-root' });
+$app.get('/api', -> $req, %params { 'app-api' });
+my $wrapped = Premon::Static::wrap-static($app, $pub);
+
+my $sr1 = $wrapped.handle(parse-request("GET /style.css HTTP/1.1\r\nHost: x\r\n\r\n"));
+is $sr1.status, 200, 'static css served';
+is $sr1.body, 'body { color: red }', 'static css body';
+like $sr1.header('content-type'), /'text/css'/, 'static css content-type';
+
+my $sr2 = $wrapped.handle(parse-request("GET /docs/ HTTP/1.1\r\nHost: x\r\n\r\n"));
+is $sr2.body, 'docs index', 'directory index.html served';
+
+my $sr3 = $wrapped.handle(parse-request("GET / HTTP/1.1\r\nHost: x\r\n\r\n"));
+is $sr3.body, 'app-root', 'non-file path falls back to app route';
+
+my $sr4 = $wrapped.handle(parse-request("GET /api HTTP/1.1\r\nHost: x\r\n\r\n"));
+is $sr4.body, 'app-api', 'app route still works with static wrapper';
+
+my $sr5 = $wrapped.handle(parse-request("GET /../secret.txt HTTP/1.1\r\nHost: x\r\n\r\n"));
+is $sr5.status, 404, 'directory traversal does not escape static root';
+
+my $sr6 = $wrapped.handle(parse-request("HEAD /style.css HTTP/1.1\r\nHost: x\r\n\r\n"));
+is $sr6.status, 200, 'HEAD static 200';
+is $sr6.body, '', 'HEAD static body empty';
+like $sr6.header('content-type'), /'text/css'/, 'HEAD static content-type';
+
+my $sr7 = $wrapped.handle(parse-request("POST /style.css HTTP/1.1\r\nHost: x\r\n\r\n"));
+is $sr7.status, 404, 'POST does not serve static file (falls back to app 404)';
+
+# --- Rich dev error page ---
+my $eapp = Premon::App.new;
+$eapp.get('/boom', -> $req, %params { die 'rich-boom-<tag>' });
+my $er = $eapp.handle(Request.new(:method<GET>, :path</boom>));
+is $er.status, 500, 'error page status 500';
+like $er.header('content-type'), /'text/html'/, 'error page content-type html';
+like $er.body, /'<html'/, 'error page is html';
+like $er.body, /'rich-boom-&lt;tag&gt;'/, 'error page escapes/contains message';
+like $er.body, /'Premon dev server'/, 'error page branded';
+
+# --- FireFly adapter ---
+my $ff = ::("FireFly::App::App").new;
+$ff.add('GET', '/hello/{name:alpha}', -> $ctx {
+    $ctx.json({ greeting => ($ctx.query-param('greeting') || 'hello'), name => $ctx.params<name>.Str });
+});
+$ff.add('POST', '/echo', -> $ctx { $ctx.text('BODY=' ~ $ctx.body-text) });
+$ff.add('GET', '/cookie', -> $ctx { $ctx.set-cookie('sess', 'abc'); $ctx.text('ok') });
+$ff.add('GET', '/set-cookies', -> $ctx {
+    $ctx.set-cookie('a', '1');
+    $ctx.set-cookie('b', '2');
+    $ctx.text('two');
+});
+
+my $fapp = Premon::Adapter::auto-wrap($ff);
+is $fapp.^name, 'Premon::App', 'FireFly app auto-wrapped';
+
+my $r1 = $fapp.handle(parse-request("GET /hello/raku?greeting=hi HTTP/1.1\r\nHost: x\r\n\r\n"));
+is $r1.status, 200, 'FireFly route 200';
+my %j1 = from-json($r1.body);
+is %j1<greeting>, 'hi', 'FireFly query param mapped';
+is %j1<name>, 'raku', 'FireFly route param mapped';
+
+my $r2 = $fapp.handle(parse-request(
+    "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello"
+));
+is $r2.status, 200, 'FireFly POST 200';
+is $r2.body, 'BODY=hello', 'FireFly request body mapped';
+
+my $r3 = $fapp.handle(parse-request("GET /cookie HTTP/1.1\r\nHost: x\r\n\r\n"));
+like $r3.header('set-cookie'), /'sess=abc'/, 'FireFly Set-Cookie mapped';
+
+my $r4 = $fapp.handle(parse-request("GET /set-cookies HTTP/1.1\r\nHost: x\r\n\r\n"));
+my $serialized = serialize-response($r4);
+like $serialized, /'a=1'/, 'first Set-Cookie serialized';
+like $serialized, /'b=2'/, 'second Set-Cookie serialized';
+is $r4.status, 200, 'FireFly multiple cookies status';
+
+my $r5 = $fapp.handle(parse-request("GET /nope HTTP/1.1\r\nHost: x\r\n\r\n"));
+is $r5.status, 404, 'FireFly 404 mapped';
+
+done-testing;

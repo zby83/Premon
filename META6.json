@@ -1,6 +1,6 @@
 {
   "name": "Premon",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "auth": "zef:skyter10086",
   "authors": [
     "zef:skyter10086"
@@ -16,10 +16,14 @@
     "JSON::Fast"
   ],
   "test-depends": [
-    "Test"
+    "Test",
+    "FireFly"
   ],
   "provides": {
     "Premon": "lib/Premon.rakumod",
+    "Premon::Adapter": "lib/Premon/Adapter.rakumod",
+    "Premon::Adapter::Callable": "lib/Premon/Adapter/Callable.rakumod",
+    "Premon::Adapter::FireFly": "lib/Premon/Adapter/FireFly.rakumod",
     "Premon::App": "lib/Premon/App.rakumod",
     "Premon::CLI": "lib/Premon/CLI.rakumod",
     "Premon::Doctor": "lib/Premon/Doctor.rakumod",
@@ -29,6 +33,7 @@
     "Premon::Paths": "lib/Premon/Paths.rakumod",
     "Premon::Reloader": "lib/Premon/Reloader.rakumod",
     "Premon::Server": "lib/Premon/Server.rakumod",
+    "Premon::Static": "lib/Premon/Static.rakumod",
     "Premon::Supervisor": "lib/Premon/Supervisor.rakumod",
     "Premon::Warmup": "lib/Premon/Warmup.rakumod",
     "Premon::Worker": "lib/Premon/Worker.rakumod"

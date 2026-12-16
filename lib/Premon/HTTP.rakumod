@@ -8,6 +8,7 @@ unit module Premon::HTTP;
 class Request is export {
     has Str $.method = 'GET';
     has Str $.path = '/';
+    has Str $.target = '';
     has %.query;
     has %.headers;
     has Str $.body = '';
@@ -30,7 +31,9 @@ class Response is export {
     method header(Str:D $name --> Str) {
         my $want = $name.lc;
         for %!headers.kv -> $k, $v {
-            return $v.Str if $k.lc eq $want;
+            if $k.lc eq $want {
+                return $v ~~ Positional ?? $v.list.first.Str !! $v.Str;
+            }
         }
         '';
     }
@@ -101,7 +104,7 @@ my sub parse-bytes-core(Buf:D $bytes --> Request) {
     }
 
     Request.new(
-        :$method, :$path, :query(parse-query($qs)),
+        :$method, :$path, :$target, :query(parse-query($qs)),
         :headers(%headers), :$body, :$version,
     );
 }
@@ -153,7 +156,14 @@ our sub serialize-response(Response:D $res --> Str:D) is export {
     @out.push("HTTP/1.1 {$res.status} {reason-phrase($res.status)}");
     @out.push('Server: Premon/0.1');
     for %h.kv -> $k, $v {
-        @out.push("$k: $v");
+        if $v ~~ Positional {
+            for $v.list -> $one {
+                @out.push("$k: $one");
+            }
+        }
+        else {
+            @out.push("$k: $v");
+        }
     }
     @out.join("\r\n") ~ "\r\n\r\n" ~ $body;
 }

@@ -1,0 +1,170 @@
+use Test;
+require FireFly::App;
+use JSON::Fast;
+use Premon::Paths;
+use Premon::Instance;
+use Premon::Server;
+
+my sub rm-tree(IO::Path:D $p) {
+    return unless $p.e;
+    if $p.d {
+        for $p.dir.List -> $c { rm-tree($c) }
+        try $p.rmdir;
+    }
+    else { try $p.unlink }
+}
+
+my $base = $*PROGRAM.IO.parent.parent.add('.premon-test-ff-' ~ $*PID).absolute.IO;
+$base.mkdir unless $base.e;
+my $old-cwd = $*CWD;
+my $old-home = %*ENV<PREMON_HOME>;
+my $old-pc = %*ENV<PRECACHE_HOME>;
+%*ENV<PREMON_HOME> = $base.add('home').Str;
+%*ENV<PRECACHE_HOME> = $base.add('pchome').Str;
+
+my $bin = $*PROGRAM.IO.parent.parent.add('bin').add('premon').absolute.Str;
+my $raku = $*EXECUTABLE.Str;
+my $proj = $base.add('proj');
+$proj.mkdir unless $proj.e;
+my $app-src = $*PROGRAM.IO.parent.parent.add('examples').add('firefly').add('app.raku');
+$proj.add('app.raku').spurt($app-src.slurp(:enc('utf8')));
+$proj.add('precache.json').spurt(to-json(%(preload => ['FireFly::App'])));
+my $pub = $proj.add('public');
+$pub.mkdir unless $pub.e;
+$pub.add('style.css').spurt('body { color: teal; }');
+
+my $port = Premon::Server.free-port('127.0.0.1', 5800, 200);
+ok $port > 0, 'found free port for firefly e2e';
+
+my $supervisor-pid = 0;
+my $worker-pid = 0;
+my @procs;
+
+my sub http-req(Int $port, Str $method, Str $path, Str $body = '') {
+    my $s = IO::Socket::INET.new(:host<127.0.0.1>, :port($port));
+    my $req = "$method $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n";
+    if $body.chars {
+        $req ~= "Content-Type: text/plain\r\nContent-Length: {$body.encode('utf-8').bytes}\r\n";
+    }
+    $req ~= "\r\n" ~ $body;
+    $s.print($req);
+    my $resp = '';
+    while my $chunk = $s.recv(8192) {
+        last unless $chunk.chars;
+        $resp ~= $chunk;
+    }
+    $s.close;
+    $resp;
+}
+
+my sub wait-runtime(IO::Path $dir, &pred, Numeric $timeout = 30) {
+    my $rf = runtime-file($dir);
+    my $t0 = now;
+    while now - $t0 < $timeout {
+        if $rf.e {
+            my $j = try from-json($rf.slurp(:enc('utf8')));
+            if $j.defined && $j ~~ Hash && &pred(%($j)) {
+                return %($j);
+            }
+        }
+        sleep 0.15;
+    }
+    %();
+}
+
+my sub wait-get(Int $port, Str $path, Str $want, Numeric $timeout = 12) {
+    my $t0 = now;
+    my $last = '';
+    while now - $t0 < $timeout {
+        try {
+            $last = http-req($port, 'GET', $path);
+            return $last if $last.contains($want);
+        }
+        sleep 0.2;
+    }
+    $last;
+}
+
+my sub run-cli(@args) {
+    chdir $proj;
+    my $p = run($raku, $bin, |@args, :out, :err);
+    my $o = $p.out.slurp(:close);
+    my $e = $p.err.slurp(:close);
+    %( code => $p.exitcode.Int, out => $o, err => $e );
+}
+
+END {
+    chdir $old-cwd;
+    if $supervisor-pid > 0 { terminate($supervisor-pid) }
+    if $worker-pid > 0 { terminate($worker-pid) }
+    for @procs -> $p { try { $p<proc>.kill } }
+    rm-tree($base);
+    if $old-home.defined { %*ENV<PREMON_HOME> = $old-home }
+    else { %*ENV<PREMON_HOME>:delete }
+    if $old-pc.defined { %*ENV<PRECACHE_HOME> = $old-pc }
+    else { %*ENV<PRECACHE_HOME>:delete }
+}
+
+
+chdir $proj;
+# --debug = --reload --verbose；--static=public 启用静态文件
+my $p = Proc::Async.new($raku, $bin, 'app.raku',
+    '--port=' ~ $port, '--debug', '--static=public', '--no-snapshot');
+my @out; my @err;
+$p.stdout.tap(-> $s { @out.push($s) });
+$p.stderr.tap(-> $s { @err.push($s) });
+my $done = $p.start;
+@procs.push(%( proc => $p, done => $done ));
+
+my %rt = wait-runtime($proj, -> $r { ($r<port> // 0) == $port && ($r<reloads> // -1) == 0 && ($r<worker_pid> // 0) > 0 }, 30);
+ok %rt<port> == $port, '--debug starts supervisor runtime';
+$supervisor-pid = (%rt<pid> // 0).Int;
+$worker-pid = (%rt<worker_pid> // 0).Int;
+ok pid-alive($supervisor-pid), 'supervisor alive';
+ok pid-alive($worker-pid), 'worker alive';
+is %rt<preload>, 'config', 'precache.json preload source config';
+
+my $r1 = wait-get($port, '/', 'Premon + FireFly', 8);
+like $r1, /^ 'HTTP/1.1 200'/, 'FireFly root 200';
+like $r1, /'Premon + FireFly dev server'/, 'FireFly root html served';
+
+like http-req($port, 'GET', '/api/hello/raku?who=premon'), /'Hello, raku!'/, 'FireFly route param json';
+like http-req($port, 'GET', '/api/hello/raku?who=premon'), /'"who":"premon"'/, 'FireFly query param passed';
+
+my $css = http-req($port, 'GET', '/style.css');
+like $css, /^ 'HTTP/1.1 200'/, 'static css 200';
+like $css, /'color: teal'/, 'static css body';
+like $css, /:i 'content-type: text/css'/, 'static css content-type';
+
+my $echo = http-req($port, 'POST', '/echo', 'hi-ff');
+like $echo, /'echo:hi-ff'/, 'FireFly POST body echo';
+
+my $ck = http-req($port, 'GET', '/cookie');
+like $ck, /:i 'set-cookie: premon_demo=1'/, 'FireFly set-cookie header';
+
+like http-req($port, 'GET', '/missing'), /^ 'HTTP/1.1 404'/, 'FireFly 404';
+
+# 热重载 FireFly 应用 + 预热 standby
+my $app-file = $proj.add('app.raku');
+$app-file.spurt($app-file.slurp(:enc('utf8')).subst("Premon + FireFly dev server", "FireFly Reloaded"));
+my %rt2 = wait-runtime($proj, -> $r { ($r<reloads> // 0) >= 1 && ($r<worker_pid> // 0) != $worker-pid }, 15);
+ok (%rt2<reloads> // 0) >= 1, 'FireFly app reloaded';
+is (%rt2<timings><mode> // ''), 'warm', 'FireFly reload used warm standby';
+$worker-pid = (%rt2<worker_pid> // 0).Int;
+my $r2 = wait-get($port, '/', 'FireFly Reloaded', 10);
+like $r2, /'FireFly Reloaded'/, 'FireFly reload serves updated html';
+
+# stop 子命令应同时停掉 supervisor + worker
+my %stop = run-cli(('stop',));
+is %stop<code>, 0, 'premon stop exits 0';
+like %stop<out>, /'已停止'/, 'premon stop reports stopped';
+for ^50 {
+    last unless pid-alive($supervisor-pid) || pid-alive($worker-pid);
+    sleep 0.1;
+}
+nok pid-alive($supervisor-pid), 'supervisor stopped by stop subcommand';
+nok pid-alive($worker-pid), 'worker stopped by stop subcommand';
+nok runtime-file($proj).e, 'runtime cleaned after stop';
+nok lock-file($proj).e, 'lock cleaned after stop';
+
+done-testing;

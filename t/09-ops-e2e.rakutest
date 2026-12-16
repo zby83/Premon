@@ -1,6 +1,7 @@
 use Test;
 use JSON::Fast;
 use Precache::Snapshot;
+use Premon;
 use Premon::Paths;
 use Premon::Instance;
 use Premon::Metrics;
@@ -104,7 +105,7 @@ my %rt = wait-runtime($proj);
 ok %rt<port> == $port, 'direct server runtime written';
 $server-pid = %rt<pid>.Int;
 ok pid-alive($server-pid), 'direct server pid alive';
-is %rt<premon_version>, ('0.4.0'), 'runtime records premon version';
+is %rt<premon_version>, $Premon::VERSION.Str, 'runtime records premon version';
 ok %rt<raku_version>.defined, 'runtime records raku version';
 
 # --- --snapshot-auto：后台创建 premon-auto 快照 ---
@@ -152,7 +153,7 @@ like $dout, /'preload: source=none'/, 'doctor reports preload plan';
 like $dout, /'snapshots: total='/, 'doctor reports snapshots';
 like $dout, /'match=yes'/, 'doctor reports matching snapshot';
 like $dout, /'metrics: rows='/, 'doctor reports metrics';
-ok $dout.contains('version: Premon 0.4.0'), 'doctor reports version';
+ok $dout.contains('version: Premon ' ~ $Premon::VERSION), 'doctor reports version';
 like $dout, /'preload: runtime 实际使用 source=none'/, 'doctor reports runtime preload';
 
 # --- doctor --why ---

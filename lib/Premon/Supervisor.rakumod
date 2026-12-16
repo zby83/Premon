@@ -54,6 +54,7 @@ our sub run-supervisor(
     Real:D :$debounce = 0.3,
     Real:D :$interval = 0.25,
     :@ignore = (),
+    Str:D :$static = '',
     --> Int
 ) is export {
     my Bool $claimed = False;
@@ -398,7 +399,7 @@ our sub run-supervisor(
         %workers{$wid}<prepared_msg> = Nil;
         %workers{$wid}<last_error> = Nil;
         %workers{$wid}<failure> = '';
-        $send-cmd.($wid, %(op => 'prepare-app', app => $app));
+        $send-cmd.($wid, %(op => 'prepare-app', app => $app, static => $static));
         $wait-cond.(
             -> { (%workers{$wid}<prepared> // False)
                  || (%workers{$wid}<last_error>.defined)

@@ -53,6 +53,41 @@ has &.error-handler;
         %params;
     }
 
+    my sub html-escape(Str:D $s --> Str:D) {
+        $s.subst('&', '&amp;', :g)
+          .subst('<', '&lt;', :g)
+          .subst('>', '&gt;', :g)
+          .subst('"', '&quot;', :g)
+          .subst("'", '&#39;', :g)
+    }
+
+    my sub dev-error-page(Str:D $title, Str:D $message, Str:D $backtrace --> Str:D) {
+        qq:to/HTML/;
+        <!doctype html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8">
+          <title>{$title} — Premon dev server</title>
+          <style>
+            body \{ font-family: ui-monospace, Consolas, monospace; margin: 2rem; color: #2b2b2b; }
+            .box \{ border: 1px solid #e0b4b4; background: #fff6f6; padding: 1rem 1.25rem; border-radius: 6px; }
+            h1 \{ color: #b03030; margin-top: 0; font-size: 1.3rem; }
+            pre \{ white-space: pre-wrap; word-break: break-word; background: #fff; padding: .75rem; border-radius: 4px; }
+            .hint \{ color: #666; font-size: .85rem; margin-top: 1rem; }
+          </style>
+        </head>
+        <body>
+          <div class="box">
+            <h1>{$title}</h1>
+            <pre>{html-escape($message)}</pre>
+            <pre>{html-escape($backtrace)}</pre>
+          </div>
+          <p class="hint">Premon dev server 错误页（仅开发环境）</p>
+        </body>
+        </html>
+        HTML
+    }
+
     my sub to-response($res --> Response:D) {
         return $res if $res ~~ Response;
         if $res ~~ Associative {
@@ -117,8 +152,12 @@ has &.error-handler;
                 $out = to-response($res);
                 CATCH {
                     default {
+                        my $ex = $_;
+                        try note "[premon] 500 {$ex.message}\n" ~ $ex.backtrace.Str;
                         $out = Response.new(status => 500,
-                            body => "500 Internal Server Error\n" ~ .message ~ "\n");
+                            body => dev-error-page('500 Internal Server Error',
+                                $ex.message.Str, $ex.backtrace.Str),
+                            headers => %('Content-Type' => 'text/html; charset=utf-8'));
                     }
                 }
             }
@@ -139,10 +178,16 @@ has &.error-handler;
                     if &!error-handler.defined {
                         $handled = try { &!error-handler($req, $ex) };
                     }
-                    $out = $handled.defined
-                        ?? to-response($handled)
-                        !! Response.new(status => 500,
-                               body => "500 Internal Server Error\n" ~ $ex.message ~ "\n");
+                    if $handled.defined {
+                        $out = to-response($handled);
+                    }
+                    else {
+                        try note "[premon] 500 {$ex.message}\n" ~ $ex.backtrace.Str;
+                        $out = Response.new(status => 500,
+                            body => dev-error-page('500 Internal Server Error',
+                                $ex.message.Str, $ex.backtrace.Str),
+                            headers => %('Content-Type' => 'text/html; charset=utf-8'));
+                    }
                 }
             }
         }

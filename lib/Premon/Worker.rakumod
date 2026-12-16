@@ -24,8 +24,10 @@ unit module Premon::Worker;
 
 use JSON::Fast;
 use Precache::Proto;
+use Premon::Adapter;
 use Premon::App;
 use Premon::Server;
+use Premon::Static;
 use Premon::Warmup;
 
 #| worker 进程入口。@args = ipc_port token worker_id root host
@@ -112,11 +114,16 @@ our sub run-worker(@args --> Int) is export {
                 my $t0 = now;
                 $app-path = ($msg<app> // '').Str;
                 my $path-io = $app-path.IO.absolute.IO;
+                my $static-dir = ($msg<static> // '').Str;
                 my $err = '';
                 $app-obj = Nil;
                 {
                     if $path-io.f {
-                        $app-obj = EVALFILE $path-io.Str;
+                        my $raw-obj = EVALFILE $path-io.Str;
+                        $app-obj = Premon::Adapter::auto-wrap($raw-obj);
+                        if $static-dir.chars {
+                            $app-obj = Premon::Static::wrap-static($app-obj, $static-dir.IO);
+                        }
                         CATCH { default { $err = .message; } }
                     }
                     else {
@@ -125,12 +132,6 @@ our sub run-worker(@args --> Int) is export {
                 }
                 if $err.chars {
                     $send.(%(op => 'error', phase => 'prepare-app', message => $err));
-                    $state = 'idle';
-                    next;
-                }
-                unless $app-obj ~~ Premon::App {
-                    $send.(%(op => 'error', phase => 'prepare-app',
-                        message => '应用脚本必须返回 Premon::App 实例（见 examples/app.raku）'));
                     $state = 'idle';
                     next;
                 }

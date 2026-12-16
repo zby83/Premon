@@ -3,12 +3,14 @@ unit module Premon::CLI;
 use JSON::Fast;
 use Precache::Snapshot;
 use Premon;
+use Premon::Adapter;
 use Premon::App;
 use Premon::Doctor;
 use Premon::Instance;
 use Premon::Metrics;
 use Premon::Paths;
 use Premon::Server;
+use Premon::Static;
 use Premon::Warmup;
 use Premon::Supervisor;
 use Premon::Worker;
@@ -36,11 +38,13 @@ my sub usage(--> Nil) {
       --ignore=PATTERN   忽略监视的文件/目录（可逗号分隔或重复指定，如 --ignore=dist,tmp）
       --debounce-ms=N    reload 防抖毫秒数（默认 300）
       --snapshot-auto    首次成功启动后在后台创建 precomp 快照
+      --static=DIR       启用开发静态文件服务（命中 DIR 内文件优先，否则回原应用）
+      --debug            等价于 --reload --verbose（开发调试模式 + 富错误页）
       --no-preload       跳过 Precache::Preload 预加载
       --no-snapshot      跳过 Precache::Snapshot 快照恢复
 
     应用脚本约定：
-      脚本最后返回一个 Premon::App 实例（见 examples/app.raku）。
+      脚本最后返回 Premon::App / FireFly::App / Callable（见 examples/app.raku、examples/firefly/）。
       预加载配置可放在项目根 precache.json（Precache::Preload 口径）。
     USAGE
 }
@@ -252,7 +256,7 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
         return 0;
     }
     if @argv[0] eq any(<version --version>) {
-        say 'Premon 0.4.0';
+        say 'Premon 0.5.0';
         return 0;
     }
     if @argv[0] eq 'snapshot' {
@@ -278,6 +282,7 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
         snapshot      => True,
         snapshot-auto => False,
         debounce-ms   => '300',
+        static        => '',
     );
     my @ignore;
     my @pos;
@@ -337,12 +342,24 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
         elsif $a eq '--snapshot-auto' {
             %opt<snapshot-auto> = True;
         }
+        elsif $a eq '--debug' {
+            %opt<reload> = True;
+            %opt<verbose> = True;
+        }
+        elsif $a eq '--static' {
+            my $v = @rest.shift;
+            unless $v.defined { note 'premon: --static 缺少参数'; return 2; }
+            %opt<static> = $v;
+        }
+        elsif $a.starts-with('--static=') {
+            %opt<static> = $a.substr(9);
+        }
         elsif $a eq any(<--help -h>) {
             usage();
             return 0;
         }
         elsif $a eq '--version' {
-            say 'Premon 0.4.0';
+            say 'Premon 0.5.0';
             return 0;
         }
         elsif $a.starts-with('-') {
@@ -380,6 +397,16 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
         return 2;
     }
 
+    my $static-dir = '';
+    if (%opt<static> // '').chars {
+        my $sd = %opt<static>.IO.absolute.IO;
+        unless $sd.d {
+            note "premon: --static 目录不存在：{%opt<static>}";
+            return 2;
+        }
+        $static-dir = $sd.Str;
+    }
+
     # --reload：supervisor 持锁 + 预热 standby worker + 蓝绿热切换。
     if %opt<reload> {
         return Premon::Supervisor::run-supervisor(
@@ -395,6 +422,7 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
             :force(%opt<force>),
             :debounce($debounce-ms / 1000),
             :ignore(@ignore),
+            :static($static-dir),
         );
     }
 
@@ -471,13 +499,22 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
         note "[premon] 加载应用失败：$load-err";
         return 1;
     }
-    unless $app-obj ~~ Premon::App {
-        note '[premon] 应用脚本必须返回 Premon::App 实例（见 examples/app.raku）';
+    my $premon-app;
+    my $wrap-err = '';
+    {
+        $premon-app = Premon::Adapter::auto-wrap($app-obj);
+        CATCH { default { $wrap-err = .message; } }
+    }
+    if $wrap-err.chars {
+        note "[premon] 适配应用失败：$wrap-err";
         return 1;
+    }
+    if $static-dir.chars {
+        $premon-app = Premon::Static::wrap-static($premon-app, $static-dir.IO);
     }
 
     my $server = Premon::Server.new(
-        :app($app-obj),
+        :app($premon-app),
         :host($host),
         :port($port),
         :verbose(%opt<verbose>),
