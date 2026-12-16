@@ -7,17 +7,36 @@ is-deeply diff-snapshot(%a, %b).List, ('a.raku', 'b.raku', 'c.raku'),
     'diff detects changed, removed and added files';
 is-deeply diff-snapshot(%a, %a).List, (), 'identical snapshots have no diff';
 
+my sub rm-rf(IO::Path:D $p) {
+    return unless $p.e;
+    if $p.d {
+        for $p.dir.List -> $c { rm-rf($c) }
+        try $p.rmdir;
+    }
+    else { try $p.unlink }
+}
+
 my $tmp = $*PROGRAM.IO.parent.parent.add('.premon-reload-test-' ~ $*PID).absolute.IO;
 $tmp.mkdir unless $tmp.e;
-END {
-    for $tmp.dir.List -> $p { try $p.unlink }
-    try $tmp.rmdir;
-}
+END { rm-rf($tmp) }
 $tmp.add('x.rakumod').spurt('unit module X;');
 my %s1 = watch-snapshot($tmp);
 ok %s1{'x.rakumod'}.defined, 'watch-snapshot includes raku source';
 $tmp.add('ignored.txt').spurt('nope');
 my %s2 = watch-snapshot($tmp);
 is %s2.elems, %s1.elems, 'non-raku file ignored';
+
+my $gen = $tmp.add('generated');
+$gen.mkdir unless $gen.e;
+$gen.add('y.rakumod').spurt('unit module Y;');
+my $dist = $tmp.add('dist');
+$dist.mkdir unless $dist.e;
+$dist.add('z.rakumod').spurt('unit module Z;');
+my %s3 = watch-snapshot($tmp, :ignore(<generated dist>));
+nok %s3.keys.grep(*.contains('generated')).elems, 'ignore by dir name';
+nok %s3.keys.grep(*.contains('dist')).elems, 'ignore multiple dirs';
+ok %s3{'x.rakumod'}.defined, 'non-ignored source still watched';
+my %s4 = watch-snapshot($tmp, :ignore(('generated/y.rakumod',)));
+nok %s4{'generated/y.rakumod'}.defined, 'ignore relative path';
 
 done-testing;

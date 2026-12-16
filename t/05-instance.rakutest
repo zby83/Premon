@@ -1,0 +1,80 @@
+use Test;
+use JSON::Fast;
+use Premon::Paths;
+use Premon::Instance;
+
+my sub rm-rf(IO::Path:D $p) {
+    return unless $p.e;
+    if $p.d {
+        for $p.dir.List -> $c { rm-rf($c) }
+        try $p.rmdir;
+    }
+    else { try $p.unlink }
+}
+
+my $base = $*PROGRAM.IO.parent.parent.add('.premon-test-inst-' ~ $*PID).absolute.IO;
+$base.mkdir unless $base.e;
+END { rm-rf($base) }
+
+my $old-home = %*ENV<PREMON_HOME>;
+%*ENV<PREMON_HOME> = $base.add('home').Str;
+END {
+    if $old-home.defined { %*ENV<PREMON_HOME> = $old-home }
+    else { %*ENV<PREMON_HOME>:delete }
+}
+
+my $projA = $base.add('projA');
+my $projB = $base.add('projB');
+$projA.mkdir unless $projA.e;
+$projB.mkdir unless $projB.e;
+
+isnt project-key($projA), project-key($projB), 'different projects get different keys';
+is runtime-file($projA).parent.basename.Str, project-key($projA), 'runtime is under project dir';
+isnt runtime-file($projA), runtime-file($projB), 'runtime files isolated per project';
+
+ok pid-alive($*PID), 'current pid alive';
+nok pid-alive(0), 'pid 0 not alive';
+nok pid-alive(999999), 'bogus pid not alive';
+
+ensure-dirs($projA);
+ok lock-file($projA).parent.d, 'ensure-dirs creates project dir';
+
+my %c1 = claim($projA);
+ok %c1<ok>, 'first claim succeeds';
+ok status($projA)<running>, 'status sees running instance';
+is status($projA)<pid>, $*PID, 'status reports our pid';
+
+my %c2 = claim($projA);
+nok %c2<ok>, 'second claim rejected';
+ok %c2<running>, 'second claim reports running';
+like %c2<reason>, /'已在运行'/, 'reason explains conflict';
+
+release($projA);
+nok lock-file($projA).e, 'release removes lock';
+nok runtime-file($projA).e, 'release removes runtime';
+nok status($projA)<running>, 'not running after release';
+
+# stale lock/runtime: dead pid remains on disk
+ensure-dirs($projA);
+my $dead = 999999;
+lock-file($projA).spurt(to-json(%(pid => $dead, started_at => 'old')), :enc('utf8'));
+runtime-file($projA).spurt(to-json(%(pid => $dead, host => '127.0.0.1', port => 5000,
+    url => 'http://127.0.0.1:5000/')), :enc('utf8'));
+my $st = status($projA);
+nok $st<running>, 'stale instance not running';
+ok $st<stale>, 'status marks stale';
+is $st<pid>, $dead, 'stale pid reported';
+
+cleanup-stale($projA);
+nok lock-file($projA).e, 'cleanup-stale removes lock';
+nok runtime-file($projA).e, 'cleanup-stale removes runtime';
+
+# claim on stale files should clean and succeed
+lock-file($projA).spurt(to-json(%(pid => $dead)), :enc('utf8'));
+runtime-file($projA).spurt(to-json(%(pid => $dead)), :enc('utf8'));
+my %c3 = claim($projA);
+ok %c3<ok>, 'claim succeeds over stale files';
+nok status($projA)<stale>, 'stale files cleaned by claim';
+release($projA);
+
+done-testing;

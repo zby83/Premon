@@ -1,0 +1,189 @@
+use Test;
+use JSON::Fast;
+use Premon::Paths;
+use Premon::Instance;
+use Premon::Server;
+
+my sub rm-rf(IO::Path:D $p) {
+    return unless $p.e;
+    if $p.d {
+        for $p.dir.List -> $c { rm-rf($c) }
+        try $p.rmdir;
+    }
+    else { try $p.unlink }
+}
+
+my $base = $*PROGRAM.IO.parent.parent.add('.premon-test-e2e-' ~ $*PID).absolute.IO;
+$base.mkdir unless $base.e;
+my $old-cwd = $*CWD;
+my $old-home = %*ENV<PREMON_HOME>;
+my $old-pc = %*ENV<PRECACHE_HOME>;
+
+%*ENV<PREMON_HOME> = $base.add('home').Str;
+%*ENV<PRECACHE_HOME> = $base.add('pchome').Str;
+
+my $bin = $*PROGRAM.IO.parent.parent.add('bin').add('premon').absolute.Str;
+my $raku = $*EXECUTABLE.Str;
+
+my $proj = $base.add('proj');
+$proj.mkdir unless $proj.e;
+$proj.add('app.raku').spurt(q:to/APP/);
+use Premon::App;
+my $app = Premon::App.new;
+$app.get('/', -> $req, %params { 'home-e2e' });
+$app.get('/api/hello/:name', -> $req, %params { %( message => "Hello, %params<name>!" ) });
+$app.post('/echo', -> $req, %params { %( body => $req.body ) });
+$app.get('/boom', -> $req, %params { die 'boom-e2e' });
+$app;
+APP
+
+my $proj2 = $base.add('proj2');
+$proj2.mkdir unless $proj2.e;
+$proj2.add('app.raku').spurt($proj.add('app.raku').slurp);
+
+my $port = Premon::Server.free-port('127.0.0.1', 5300, 200);
+ok $port > 0, 'found free port for test';
+
+my $port2 = Premon::Server.free-port('127.0.0.1', $port + 200, 100);
+
+my @procs;
+my sub spawn-premon(IO::Path:D $dir, Str $app-arg, :@extra = ()) {
+    chdir $dir;
+    my $p = Proc::Async.new($raku, $bin, $app-arg,
+        '--port=' ~ $port, '--no-preload', '--no-snapshot', |@extra);
+    my @out;
+    my @err;
+    $p.stdout.tap(-> $s { @out.push($s) });
+    $p.stderr.tap(-> $s { @err.push($s) });
+    my $done = $p.start;
+    my $proc = %( proc => $p, done => $done, out => @out, err => @err );
+    @procs.push($proc);
+    $proc;
+}
+
+my sub wait-runtime(IO::Path $dir, Numeric $timeout = 12, Int :$not-pid = 0) {
+    my $rf = runtime-file($dir);
+    my $t0 = now;
+    while now - $t0 < $timeout {
+        if $rf.e {
+            my $j = try from-json($rf.slurp(:enc('utf8')));
+            if $j.defined && $j ~~ Hash && ($j<port> // 0) > 0
+               && ($j<pid> // 0) > 0 && ($j<pid> // 0) != $not-pid {
+                return %($j);
+            }
+        }
+        sleep 0.1;
+    }
+    %();
+}
+
+my sub http-req(Int $port, Str $method, Str $path, Str $body = '') {
+    my $s = IO::Socket::INET.new(:host<127.0.0.1>, :port($port));
+    my $req = "$method $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n";
+    if $body.chars {
+        $req ~= 'Content-Type: text/plain' ~ "\r\n";
+        $req ~= 'Content-Length: ' ~ $body.encode('utf-8').bytes ~ "\r\n";
+    }
+    $req ~= "\r\n" ~ $body;
+    $s.print($req);
+    my $resp = '';
+    while my $chunk = $s.recv(8192) {
+        last unless $chunk.chars;
+        $resp ~= $chunk;
+    }
+    $s.close;
+    $resp;
+}
+
+END {
+    chdir $old-cwd;
+    for @procs -> $p {
+        try { $p<proc>.kill };
+    }
+    rm-rf($base);
+    if $old-home.defined { %*ENV<PREMON_HOME> = $old-home }
+    else { %*ENV<PREMON_HOME>:delete }
+    if $old-pc.defined { %*ENV<PRECACHE_HOME> = $old-pc }
+    else { %*ENV<PRECACHE_HOME>:delete }
+}
+
+# --- 启动主实例 ---
+my $srv = spawn-premon($proj, 'app.raku');
+my %rt = wait-runtime($proj);
+ok %rt<port> == $port, 'runtime reports expected port';
+ok pid-alive(%rt<pid>.Int), 'runtime pid is alive';
+ok runtime-file($proj).parent.basename.Str eq project-key($proj), 'runtime under project key dir';
+
+my $r1 = http-req($port, 'GET', '/');
+like $r1, /^ 'HTTP/1.1 200'/, 'GET / status 200';
+like $r1, /'home-e2e'/, 'GET / body';
+
+my $r2 = http-req($port, 'GET', '/api/hello/raku');
+like $r2, /'Hello, raku!'/, 'route param response';
+
+my $r3 = http-req($port, 'POST', '/echo', 'hi-e2e');
+like $r3, /'"body":"hi-e2e"'/, 'POST body echoed';
+
+my $r4 = http-req($port, 'GET', '/nope');
+like $r4, /^ 'HTTP/1.1 404'/, 'unknown route 404';
+
+my $r5 = http-req($port, 'GET', '/boom');
+like $r5, /^ 'HTTP/1.1 500'/, 'handler exception 500';
+like $r5, /'boom-e2e'/, '500 includes error message';
+
+# --- 单实例拒绝 ---
+chdir $proj;
+my $p2 = Proc::Async.new($raku, $bin, 'app.raku',
+    '--port=' ~ $port, '--no-preload', '--no-snapshot');
+my @out2; my @err2;
+$p2.stdout.tap(-> $s { @out2.push($s) });
+$p2.stderr.tap(-> $s { @err2.push($s) });
+my $res2 = await $p2.start;
+is $res2.exitcode, 1, 'second start on same project rejected';
+like @err2.join, /'已在运行'/, 'second start explains conflict';
+like http-req($port, 'GET', '/'), /'home-e2e'/, 'first instance still running after rejection';
+
+# --- 端口被占用：另一个项目同端口 ---
+chdir $proj2;
+my $p3 = Proc::Async.new($raku, $bin, 'app.raku',
+    '--port=' ~ $port, '--no-preload', '--no-snapshot');
+my @out3; my @err3;
+$p3.stdout.tap(-> $s { @out3.push($s) });
+$p3.stderr.tap(-> $s { @err3.push($s) });
+my $res3 = await $p3.start;
+is $res3.exitcode, 1, 'other project on occupied port exits 1';
+like @err3.join, /'无法监听'/, 'occupied port error is clear';
+like @err3.join, /'--port=auto'/, 'occupied port error suggests --port=auto';
+nok runtime-file($proj2).e, 'failed start releases lock/runtime for proj2';
+
+# --- --port=auto 自动递增 ---
+my $p4 = Proc::Async.new($raku, $bin, 'app.raku',
+    '--port=auto', '--no-preload', '--no-snapshot');
+$p4.stdout.tap(-> $s { });
+$p4.stderr.tap(-> $s { });
+my $done4 = $p4.start;
+my %rt-auto = wait-runtime($proj2);
+ok %rt-auto<port> > 0, '--port=auto starts on a free port';
+isnt %rt-auto<port>.Int, $port, '--port=auto avoids occupied port';
+like http-req(%rt-auto<port>.Int, 'GET', '/'), /'home-e2e'/, 'auto-port server responds';
+try { $p4.kill };
+await Promise.anyof($done4, Promise.in(3));
+
+# --- 硬杀后残留清理 + 端口复用 ---
+try { $srv<proc>.kill };
+await Promise.anyof($srv<done>, Promise.in(3));
+sleep 0.5;
+my $st-stale = status($proj);
+nok $st-stale<running>, 'killed server no longer alive';
+ok $st-stale<stale>, 'runtime/lock left stale after hard kill';
+
+my $old-pid = %rt<pid>.Int;
+my $srv2 = spawn-premon($proj, 'app.raku');
+my %rt2 = wait-runtime($proj, :not-pid($old-pid));
+ok %rt2<port> == $port, 'restart after hard kill reuses same port';
+like http-req($port, 'GET', '/'), /'home-e2e'/, 'restarted server responds';
+nok status($proj)<stale>, 'restart cleaned stale files';
+try { $srv2<proc>.kill };
+await Promise.anyof($srv2<done>, Promise.in(3));
+
+done-testing;

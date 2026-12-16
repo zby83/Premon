@@ -3,6 +3,7 @@ unit module Premon::CLI;
 use JSON::Fast;
 use Precache::Snapshot;
 use Premon::App;
+use Premon::Instance;
 use Premon::Paths;
 use Premon::Server;
 use Premon::Warmup;
@@ -20,9 +21,12 @@ my sub usage(--> Nil) {
 
     选项：
       --host=HOST        监听地址（默认 127.0.0.1）
-      --port=PORT        监听端口（默认 5000；0 = 系统随机分配）
+      --port=PORT        监听端口（默认 5000；0 = 系统随机分配；auto = 从 5000 自动递增找空闲端口）
       --reload           监视项目源文件，变更后自动重启
-      --verbose          打印每个请求日志
+      --verbose          打印每个请求日志与启动细节
+      --force            终止同一项目的已有实例后再启动
+      --ignore=PATTERN   忽略监视的文件/目录（可逗号分隔或重复指定，如 --ignore=dist,tmp）
+      --debounce-ms=N    reload 防抖毫秒数（默认 300）
       --no-preload       跳过 Precache::Preload 预加载
       --no-snapshot      跳过 Precache::Snapshot 快照恢复
 
@@ -105,6 +109,12 @@ my sub parse-port(Str $s) {
 
 #| CLI 主入口：返回进程退出码。
 our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
+    my Bool $claimed = False;
+    my $claimed-root;
+    LEAVE {
+        release($claimed-root)
+            if $claimed && $claimed-root.defined && $claimed-root ~~ IO::Path;
+    }
     my @argv = @args.map(*.Str).List;
 
     if @argv.elems == 0 {
@@ -116,7 +126,7 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
         return 0;
     }
     if @argv[0] eq any(<version --version>) {
-        say "Premon 0.1.0";
+        say 'Premon 0.2.0';
         return 0;
     }
     if @argv[0] eq 'snapshot' {
@@ -124,13 +134,16 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
     }
 
     my %opt = (
-        host       => '127.0.0.1',
-        port       => '5000',
-        reload     => False,
-        verbose    => False,
-        preload    => True,
-        snapshot   => True,
+        host        => '127.0.0.1',
+        port        => '5000',
+        reload      => False,
+        verbose     => False,
+        force       => False,
+        preload     => True,
+        snapshot    => True,
+        debounce-ms => '300',
     );
+    my @ignore;
     my @pos;
     my @rest = @argv.List;
     while @rest {
@@ -160,6 +173,25 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
         elsif $a eq any(<--verbose -v>) {
             %opt<verbose> = True;
         }
+        elsif $a eq '--force' {
+            %opt<force> = True;
+        }
+        elsif $a eq '--ignore' {
+            my $v = @rest.shift;
+            unless $v.defined { note 'premon: --ignore 缺少参数'; return 2; }
+            @ignore.append($v.split(',').map(*.trim).grep(*.chars));
+        }
+        elsif $a.starts-with('--ignore=') {
+            @ignore.append($a.substr(9).split(',').map(*.trim).grep(*.chars));
+        }
+        elsif $a eq '--debounce-ms' {
+            my $v = @rest.shift;
+            unless $v.defined { note 'premon: --debounce-ms 缺少参数'; return 2; }
+            %opt<debounce-ms> = $v;
+        }
+        elsif $a.starts-with('--debounce-ms=') {
+            %opt<debounce-ms> = $a.substr(14);
+        }
         elsif $a eq '--no-preload' {
             %opt<preload> = False;
         }
@@ -171,7 +203,7 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
             return 0;
         }
         elsif $a eq '--version' {
-            say 'Premon 0.1.0';
+            say 'Premon 0.2.0';
             return 0;
         }
         elsif $a.starts-with('-') {
@@ -193,27 +225,62 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
         note "premon: 找不到应用脚本 $app-arg";
         return 2;
     }
-    my $port = parse-port(%opt<port>);
-    unless $port.defined {
-        note "premon: 非法端口 {%opt<port>}";
+
+    my $debounce-ms = parse-port(%opt<debounce-ms>);
+    unless $debounce-ms.defined {
+        note "premon: 非法防抖毫秒数 {%opt<debounce-ms>}";
         return 2;
     }
+
     my $root = $*CWD.absolute.IO;
+    my $host = %opt<host>;
+    my $port-opt = %opt<port>;
 
     # --reload：supervisor 拉起子进程（子进程不带 --reload），监视变更并重启。
     if %opt<reload> {
         my $child-program = $program.IO.absolute.Str;
         my @child = ($*EXECUTABLE.Str, $child-program, $app-path.Str,
-                     '--host=' ~ %opt<host>, '--port=' ~ %opt<port>);
+                     '--host=' ~ $host, '--port=' ~ $port-opt);
         @child.push('--verbose') if %opt<verbose>;
         @child.push('--no-preload') unless %opt<preload>;
         @child.push('--no-snapshot') unless %opt<snapshot>;
+        @child.push('--force') if %opt<force>;
         return Premon::Supervisor::run-supervisor(
-            $root, @child, :verbose(%opt<verbose>)
+            $root, @child,
+            :verbose(%opt<verbose>),
+            :debounce($debounce-ms / 1000),
+            :ignore(@ignore),
         );
     }
 
-    ensure-dirs();
+    ensure-dirs($root);
+    my $st = status($root);
+    if %opt<verbose> && $st<stale> {
+        say "[premon] 检测到残留 runtime/lock（pid {$st<pid>} 已不存在），自动清理";
+    }
+    my %claim = claim($root, :force(%opt<force>));
+    unless %claim<ok> {
+        note "premon: {%claim<reason>}";
+        return 1;
+    }
+    $claimed = True;
+    $claimed-root = $root;
+
+    my $port;
+    if $port-opt eq 'auto' {
+        $port = Premon::Server.free-port($host, 5000, 100);
+        if $port < 0 {
+            note "premon: 在 {$host}:5000..5099 找不到空闲端口";
+            return 1;
+        }
+    }
+    else {
+        $port = parse-port($port-opt);
+        unless $port.defined {
+            note "premon: 非法端口 $port-opt";
+            return 2;
+        }
+    }
 
     my %warm = (
         source            => 'none',
@@ -265,7 +332,7 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
 
     my $server = Premon::Server.new(
         :app($app-obj),
-        :host(%opt<host>),
+        :host($host),
         :port($port),
         :verbose(%opt<verbose>),
     );
@@ -277,35 +344,51 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
         }
     }
     if $listen-err.chars {
-        note "[premon] 无法监听 {%opt<host>}:$port：$listen-err";
+        note "[premon] 无法监听 {$host}:{$port}（端口可能已被占用或地址不可用）";
+        note "[premon] 可用 --port=auto 自动找空闲端口，或 --port=0 使用随机端口";
         return 1;
     }
 
-    my $runtime = runtime-file;
-    LEAVE {
-        if $runtime.defined && $runtime.e {
-            my $txt = try $runtime.slurp(:enc('utf8')) // '';
-            try $runtime.unlink if $txt.contains($*PID.Str);
-        }
-    }
-
-    my $url = "http://{%opt<host>}:{$server.bound-port}/";
+    my $runtime = runtime-file($root);
+    my $url = "http://{$host}:{$server.bound-port}/";
     try $runtime.spurt(
         to-json(%(
             pid        => $*PID,
-            host       => %opt<host>,
+            host       => $host,
             port       => $server.bound-port,
             url        => $url,
             app        => $app-path.Str,
+            root       => $root.Str,
             preload    => %warm<source>,
             started_at => DateTime.now.Str,
         ), :sorted-keys),
         :enc('utf8'),
     );
 
+    # Ctrl-C / SIGTERM：同步 accept 可能阻塞，信号线程里先清理 runtime/lock 再退出；
+    # 进程退出后 OS 自动关闭监听 socket/释放端口。
+    my @taps;
+    my $on-signal = -> $sig {
+        try $server.stop;
+        release($root);
+        $claimed = False;
+        exit 0;
+    };
+    try {
+        my $sigint = signal(SIGINT);
+        @taps.push($sigint.act($on-signal));
+    }
+    try {
+        my $sigterm = signal(SIGTERM);
+        @taps.push($sigterm.act($on-signal));
+    }
+
     say "Premon dev server 已启动：$url";
     say "  app: $app-path";
     say '  Ctrl-C 停止';
+    if $host eq '0.0.0.0' {
+        say '  注意：0.0.0.0 暴露到局域网，仅用于本地开发';
+    }
     $*OUT.flush;
     $server.serve;
     0;

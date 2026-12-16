@@ -1,6 +1,6 @@
 {
   "name": "Premon",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "auth": "zef:skyter10086",
   "authors": [
     "zef:skyter10086"
@@ -23,6 +23,7 @@
     "Premon::App": "lib/Premon/App.rakumod",
     "Premon::CLI": "lib/Premon/CLI.rakumod",
     "Premon::HTTP": "lib/Premon/HTTP.rakumod",
+    "Premon::Instance": "lib/Premon/Instance.rakumod",
     "Premon::Paths": "lib/Premon/Paths.rakumod",
     "Premon::Reloader": "lib/Premon/Reloader.rakumod",
     "Premon::Server": "lib/Premon/Server.rakumod",

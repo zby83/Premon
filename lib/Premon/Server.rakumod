@@ -14,6 +14,23 @@ has Int $.port = 5000;
 has Bool $.verbose = False;
 has Int $.bound-port = 0;
 has $!socket;
+has Bool $!stopping = False;
+
+#| 在 host 上从 start 开始找一个可绑定的端口（--port=auto 用）。
+method free-port(Str:D $host = '127.0.0.1', Int:D $start = 5000, Int:D $tries = 100 --> Int) {
+    for $start ..^ ($start + $tries) -> $p {
+        my $probe;
+        try {
+            $probe = IO::Socket::INET.new(
+                :listen, :localaddr($host), :localport($p)
+            );
+            $probe.close;
+            return $p;
+        }
+        CATCH { default { try $probe.close if $probe.defined; } }
+    }
+    -1;
+}
 
 my sub find-header-end(Buf:D $b --> Int) {
     return -1 if $b.elems < 4;
@@ -88,11 +105,22 @@ method handle-connection($conn --> Nil) {
     $conn.write($out.encode('utf-8'));
 }
 
+#| 请求优雅停止：关闭监听 socket，让 serve 循环退出（信号处理用）。
+method stop(--> Nil) {
+    $!stopping = True;
+    try $!socket.close if $!socket.defined;
+    Nil;
+}
+
 method serve(--> Nil) {
     $!socket //= self.listen;
-    loop {
+    until $!stopping {
         my $conn = try $!socket.accept;
-        next unless $conn.defined;
+        last if $!stopping;
+        unless $conn.defined {
+            sleep 0.05;
+            next;
+        }
         {
             self.handle-connection($conn);
             CATCH {
