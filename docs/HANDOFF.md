@@ -23,7 +23,7 @@ Premon = Preload + Daemon 的 Raku 自启开发服务器。以 Precache 的预�
 | 0.6.0 | Step 5：文档（DESIGN/HANDOFF/Changes）、META6 约束、raku-pm check、发布准备 | ✅ |
 | CI | `tools/ci.sh` 门禁（套件 + Reku lint/fmt）、`.github/workflows/ci.yml`、`.workflow/premon-ci.yml`、`docs/CI.md` | ✅ 本地 WSL 实测通过；云端待首次跑 |
 
-测试：12 套测试、**300 条断言**（`t/01` ~ `t/12`），CI 门禁同时跑 Reku `lint --severity=error` + `fmt --check`。
+测试：12 套测试、**302 条断言**（`t/01` ~ `t/12`），CI 门禁同时跑 Reku `lint --severity=error` + `fmt --check`。
 
 ## 运行入口速查
 

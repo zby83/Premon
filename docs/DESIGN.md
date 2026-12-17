@@ -123,7 +123,7 @@ supervisor 启动 IPC listener 后：
 
 ## 9. 测试策略
 
-12 套测试、300 条断言（CI 另加 Reku lint/fmt 门禁，见 `docs/CI.md`）：
+12 套测试、302 条断言（CI 另加 Reku lint/fmt 门禁，见 `docs/CI.md`）：
 
 - 单元：HTTP、App 路由/富错误页、Warmup（含 fake reku reach）、Reloader、Instance、Metrics/Doctor、Adapter/Static/FireFly 映射
 - 端到端：CLI 生命周期/端口/单实例；reload 蓝绿（warm 切换、坏代码保留旧服务、worker 自清理）；ops（status/doctor/why/stop/snapshot-auto）；FireFly e2e（preload、static、debug、warm reload、stop）

@@ -1,14 +1,14 @@
-# Premon 云端 CI（参考 Rakuish .github/workflows/ci.yml 的四条纪律）
+# Premon GitHub Actions CI（参考 Rakuish CI 的四条纪律）
 #
 #   1. 入口只有一条：`bash tools/ci.sh`。云端不另写一套命令——本地怎么跑，云端怎么跑
 #      （同一份退出码语义、同一份防空跑判据、同一份 Reku 门禁）。
-#   2. Rakudo 由 runner 机器预装（自建机）；workflow 只校验版本，不下载、不 build。
+#   2. 使用 GitHub 托管 ubuntu-latest：workflow 自行下载官方 Rakudo 预编译包
+#      （rakudo.org），再校验版本；不依赖预先注册的自建 runner。
 #   3. 依赖装不上就失败，绝不 `|| true`。CI 报红 = "这里没准备好"。
-#   4. 自建 runner 执行主分支代码：不要在这台机器上放无关敏感数据。
+#   4. 只读权限（contents: read），无额外凭据。
 #
-# 门禁：tests（t/01..t/11）+ Reku（lint --severity=error + fmt --check）
-# 注意：Premon 的远端目前是 Gitee（origin）；GitHub Actions 需在 GitHub 镜像/远端启用。
-# Gitee Go 配置见 .workflow/premon-ci.yml 与 docs/CI.md。
+# 门禁：tests（t/01..t/12）+ Reku（lint --severity=error + fmt --check）
+# Gitee 侧流水线模板见 .workflow/premon-ci.yml 与 docs/CI.md。
 
 name: ci
 
@@ -18,32 +18,40 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   linux:
-    name: Linux / self-hosted Rakudo
-    runs-on: [self-hosted, linux, raku]
-    timeout-minutes: 120
+    name: Linux / GitHub-hosted Rakudo
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     env:
       TERM: xterm-256color
     steps:
       - uses: actions/checkout@v4
 
+      - name: 安装 Rakudo 2026.11（官方预编译包）
+        run: |
+          set -euo pipefail
+          RK=rakudo-moar-2026.11-01-linux-x86_64-gcc
+          curl -fsSL --retry 3 --retry-delay 2 \
+            -o /tmp/rakudo.tar.gz "https://rakudo.org/dl/rakudo/${RK}.tar.gz"
+          mkdir -p "$HOME/rakudo"
+          tar -xzf /tmp/rakudo.tar.gz -C "$HOME/rakudo" --strip-components=1
+          echo "$HOME/rakudo/bin" >> "$GITHUB_PATH"
+          echo "$HOME/rakudo/share/perl6/site/bin" >> "$GITHUB_PATH"
+          "$HOME/rakudo/bin/raku" -v
+          "$HOME/rakudo/bin/zef" --version
+
       - name: 校验 Rakudo 与 zef
         run: |
           set -euo pipefail
           export HOME="${HOME:-/root}"
-          if ! command -v raku >/dev/null 2>&1; then
-            home="${HOME:-/root}"
-            for c in /usr/local/bin/raku /usr/bin/raku /opt/rakudo/bin/raku \
-                     "$home"/.rakubrew/versions/*/bin/raku \
-                     "$home"/.rakubrew/versions/*/install/bin/raku; do
-              if [ -x "$c" ]; then export PATH="$(dirname "$c"):$PATH"; break; fi
-            done
-          fi
           command -v raku
           raku -v
           raku -e 'exit 2 unless $*RAKU.compiler.version >= v2025.12; say "rakudo {$*RAKU.compiler.version} ok"'
@@ -53,15 +61,14 @@ jobs:
       - name: 装依赖
         run: |
           set -euo pipefail
-          export HOME="${HOME:-/root}"
-          zef install JSON::Fast
-          # Precache 上游测试含耗时断言，CI 机不稳时用 --force-test 只跳过上游自测；
+          zef install --force-install JSON::Fast
+          # Precache 上游测试含耗时断言，CI 机不稳时用 --force-test；
           # Premon 自己的测试照常跑（tools/ci.sh）。
-          zef install --force-test 'Precache:ver<0.8.0+>'
-          # Reku 是门禁工具（lint + fmt）；zef 安装到默认 site，子进程可直接解析依赖。
-          zef install Reku
+          zef install --force-test --force-install 'Precache:ver<0.8.0+>'
+          # Reku 是门禁工具（lint + fmt）；安装到默认 site，子进程可直接解析依赖。
+          zef install --force-install Reku
           # FireFly 是 t/10、t/11 的测试依赖（FireFly 适配 / e2e）。
-          zef install --force-test 'FireFly:ver<1.17.1+>'
+          zef install --force-test --force-install 'FireFly:ver<1.17.1+>'
 
       - name: 跑门禁（tools/ci.sh）
         run: bash tools/ci.sh

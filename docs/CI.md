@@ -4,8 +4,10 @@
 > 入口只有一条 `bash tools/ci.sh`、云端不另写一套命令、依赖装不上就失败、
 > 自建 runner 只跑仓库主分支代码。
 >
-> Premon 的远端目前是 Gitee（`origin`）。GitHub Actions 需在 GitHub 镜像/远端启用；
-> Gitee Go 模板见 `.workflow/premon-ci.yml`，首次启用需在仓库网页端开通流水线。
+> 远端：Gitee（`origin`）+ GitHub 镜像（`github`，https://github.com/zby83/Premon.git）。
+> GitHub Actions 使用 **GitHub 托管 `ubuntu-latest`**，自行下载官方 Rakudo 预编译包
+> 并安装依赖，不依赖自建 runner；Gitee Go 模板见 `.workflow/premon-ci.yml`，
+> 首次启用需在仓库网页端开通流水线。
 
 ## 1. 门禁组成
 
@@ -98,14 +100,17 @@ result=PASS
 
 ### GitHub Actions（`.github/workflows/ci.yml`）
 
-- 运行在自建 runner：`runs-on: [self-hosted, linux, raku]`，Rakudo 由 runner 预装，
-  workflow 只校验版本与 zef。
-- 触发：push 到 `master` / `main`、pull_request、workflow_dispatch。
+- 运行在 GitHub 托管 runner：`runs-on: ubuntu-latest`（不需要预注册自建 runner）。
+- 触发：push 到 `master` / `main`、pull_request、workflow_dispatch；`permissions: contents: read`。
 - 并发：`concurrency` 同 ref 自动取消旧 run。
-- 步骤：校验 Rakudo/zef → `zef install` 依赖 → `bash tools/ci.sh` → 上传
-  `tmp/ci-report.txt` / `tmp/ci-runner.log` / `tmp/reku-gate.log` / `tmp/suite-*.out`。
-- runner 部署 / 凭据边界参考 Rakuish `docs/CI.md` §8：runner 执行仓库主分支代码，
-  不要放无关敏感数据；fork PR 默认需维护者批准。
+- 步骤：
+  1. 下载官方 Rakudo 2026.11 Linux 预编译包（`rakudo.org`），写入 `GITHUB_PATH`
+  2. 校验 `raku >= 2025.12` 与 `zef`
+  3. `zef install`：`JSON::Fast`、`Precache>=0.8.0`、`Reku`、`FireFly>=1.17.1`
+     （`--force-test` 只跳过上游依赖自测；Premon 自己的套件照常跑）
+  4. `bash tools/ci.sh`
+  5. 上传 `tmp/ci-report.txt` / `tmp/ci-runner.log` / `tmp/reku-gate.log` / `tmp/suite-*.out`
+- 首次在 GitHub 仓库 Settings → Actions 确认 Actions 已启用即可随 push 触发。
 
 ### Gitee Go（`.workflow/premon-ci.yml`）
 
@@ -147,7 +152,8 @@ bash tools/ci.sh
 
 - 本地入口 `bash tools/ci.sh`：已在 WSL（Linux + Rakudo 2026.11 + Reku 1.5.4）实测
   通过，报告 `result=PASS`（套件 + Reku 门禁）。
-- GitHub Actions：workflow 文件已入库，需在 GitHub 远端 + 自建 runner 上首次绿跑确认。
+- GitHub Actions：workflow 已改为 GitHub 托管 `ubuntu-latest` 并已推到
+  `github` 远端（`zby83/Premon`）；首次绿跑以仓库 Actions 页面为准。
 - Gitee Go：模板已入库；托管侧真实运行需仓库网页端开通并确认构建机，不在本地
   可验证范围内。
-- Gitee 远端不会触发 GitHub Actions；这是远端托管平台决定的，不是 workflow 问题。
+- Gitee 远端不会触发 GitHub Actions；GitHub 镜像需同步到同一提交后才会触发对应 run。
