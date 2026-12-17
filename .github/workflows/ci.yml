@@ -45,8 +45,9 @@ jobs:
           tar -xzf /tmp/rakudo.tar.gz -C "$HOME/rakudo" --strip-components=1
           echo "$HOME/rakudo/bin" >> "$GITHUB_PATH"
           echo "$HOME/rakudo/share/perl6/site/bin" >> "$GITHUB_PATH"
-          "$HOME/rakudo/bin/raku" -v
-          "$HOME/rakudo/bin/zef" --version
+          export PATH="$HOME/rakudo/bin:$HOME/rakudo/share/perl6/site/bin:$PATH"
+          raku -v
+          zef --version
 
       - name: 校验 Rakudo 与 zef
         run: |
