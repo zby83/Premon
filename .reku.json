@@ -1,0 +1,7 @@
+{
+  "severity": "error",
+  "fmt": {
+    "indent": 4,
+    "width": 80
+  }
+}

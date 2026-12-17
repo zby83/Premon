@@ -1,0 +1,55 @@
+use Test;
+use JSON::Fast;
+
+my $root = $*PROGRAM.IO.parent.parent;
+
+my sub slurp-rel(Str:D $rel --> Str) {
+    my $f = $root.add($rel);
+    return '' unless $f.f;
+    $f.slurp(:enc('utf8'));
+}
+
+my $ci-sh = slurp-rel('tools/ci.sh');
+ok $ci-sh.chars > 0, 'tools/ci.sh exists';
+like $ci-sh, /'#!/usr/bin/env bash'/, 'ci.sh has bash shebang';
+like $ci-sh, /'reku lint'/, 'ci.sh runs reku lint gate';
+like $ci-sh, /'reku fmt'/, 'ci.sh runs reku fmt gate';
+like $ci-sh, /'--severity=error'/, 'reku lint gate uses severity=error';
+like $ci-sh, /'--check'/, 'reku fmt gate uses --check';
+like $ci-sh, /'not_ok'/, 'ci.sh reports not_ok';
+like $ci-sh, /'result='/, 'ci.sh reports result';
+
+my $wf = slurp-rel('.github/workflows/ci.yml');
+ok $wf.chars > 0, 'GitHub workflow exists';
+like $wf, /'bash tools/ci.sh'/, 'GitHub workflow calls tools/ci.sh';
+like $wf, /'workflow_dispatch'/, 'GitHub workflow supports manual dispatch';
+like $wf, /'self-hosted'/, 'GitHub workflow uses self-hosted runner';
+like $wf, /'concurrency'/, 'GitHub workflow has concurrency group';
+like $wf, /'Reku'/, 'GitHub workflow installs Reku';
+like $wf, /'Precache'/, 'GitHub workflow installs Precache';
+like $wf, /'FireFly'/, 'GitHub workflow installs FireFly';
+
+my $gitee = slurp-rel('.workflow/premon-ci.yml');
+ok $gitee.chars > 0, 'Gitee Go template exists';
+like $gitee, /'bash tools/ci.sh'/, 'Gitee Go pipeline calls tools/ci.sh';
+like $gitee, /'Reku'/, 'Gitee Go pipeline installs Reku';
+
+my $doc = slurp-rel('docs/CI.md');
+ok $doc.chars > 0, 'docs/CI.md exists';
+like $doc, /'Reku'/, 'CI doc explains Reku gate';
+like $doc, /'bash tools/ci.sh'/, 'CI doc documents local entry';
+like $doc, /'Gitee Go'/, 'CI doc documents Gitee Go';
+like $doc, /'self-hosted'/, 'CI doc documents GitHub self-hosted runner';
+
+my $reku = slurp-rel('.reku.json');
+ok $reku.chars > 0, '.reku.json exists';
+my $cfg = from-json($reku);
+is $cfg<severity>, 'error', '.reku.json severity error';
+is $cfg<fmt><width>, 80, '.reku.json fmt width 80';
+is $cfg<fmt><indent>, 4, '.reku.json fmt indent 4';
+
+my $gi = slurp-rel('.gitignore');
+like $gi, /'tmp/'/, '.gitignore ignores tmp/';
+like $gi, /'reku-cache'/, '.gitignore ignores .reku-cache.json';
+
+done-testing;

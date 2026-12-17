@@ -21,6 +21,16 @@ our sub pid-alive(Int:D $pid --> Bool:D) is export {
         return $out.contains('"' ~ $pid ~ '"');
     }
     else {
+        # 容器 / WSL 里 PID 1 不一定回收僵尸进程；`kill -0` 对 Z 状态也返回 0。
+        my $procf = "/proc/$pid/stat".IO;
+        if $procf.e {
+            my $stat = try $procf.slurp // '';
+            my $idx = $stat.index(')');
+            if $idx.defined {
+                my @fields = $stat.substr($idx + 1).trim.split(/\s+/, 2);
+                return False if (@fields[0] // '') eq 'Z';
+            }
+        }
         my $ok = False;
         try {
             my $p = run('kill', '-0', $pid.Str, :out, :err);
@@ -105,10 +115,21 @@ our sub terminate(Int:D $pid --> Bool:D) is export {
             $p.err.slurp(:close);
         }
     }
-    # 等待最多 2 秒确认退出
+    # 等待最多 2 秒确认退出；类 Unix 下 SIGTERM 未生效则兜底 SIGKILL
     for ^20 {
         return True unless pid-alive($pid);
         sleep 0.1;
+    }
+    unless $*VM.osname.lc.contains('win') {
+        try {
+            my $p2 = run('kill', '-KILL', $pid.Str, :out, :err);
+            $p2.out.slurp(:close);
+            $p2.err.slurp(:close);
+        }
+        for ^20 {
+            return True unless pid-alive($pid);
+            sleep 0.1;
+        }
     }
     !pid-alive($pid);
 }
@@ -116,7 +137,11 @@ our sub terminate(Int:D $pid --> Bool:D) is export {
 #| 尝试获取项目实例锁：
 #|   ok=True  → 当前进程成为唯一实例（已写 server.lock）
 #|   ok=False → running=True 表示已有存活实例；reason 说明原因
-our sub claim(IO::Path:D $root = $*CWD, Bool:D :$force = False --> Hash) is export {
+our sub claim(
+    IO::Path:D $root = $*CWD,
+    Bool:D :$force = False,
+    --> Hash
+) is export {
     ensure-dirs($root);
     my $st = status($root);
 

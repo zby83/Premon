@@ -74,7 +74,11 @@ our sub static-response(IO::Path:D $root, Request:D $req) is export {
 }
 
 #| 用静态文件服务包一层原应用：命中静态文件优先，否则回落原应用。
-our sub wrap-static(Premon::App:D $app, IO::Path:D $root --> Premon::App:D) is export {
+our sub wrap-static(
+    Premon::App:D $app,
+    IO::Path:D $root,
+    --> Premon::App:D
+) is export {
     my $wrapped = Premon::App.new;
     $wrapped.fallback(-> $req, %params {
         my $sr = static-response($root, $req);

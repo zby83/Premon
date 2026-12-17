@@ -29,8 +29,8 @@ my sub port-listening(Str:D $host, Int:D $port --> Bool:D) {
 
 my sub matching-snapshot(IO::Path:D $root --> Hash) {
     my $sid = '';
-    my @snaps = Precache::Snapshot::list-snapshots();
-    try { $sid = Precache::Snapshot::snapshot-id($root) }
+    my @snaps = list-snapshots();
+    try { $sid = snapshot-id($root) }
     my $match = $sid.chars
         && @snaps.grep({ ($_<id> // '') eq $sid }).elems > 0;
     %( id => $sid, total => +@snaps, match => $match, latest => @snaps.tail );

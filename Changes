@@ -1,6 +1,8 @@
 Revision history for Premon
 
 0.6.0  2026-12-16
+    - CI：tools/ci.sh（套件 + Reku lint/fmt 门禁）、GitHub Actions、Gitee Go 模板、docs/CI.md
+    - 跨平台稳定性：Linux/WSL 僵尸 pid 判定、Unix SIGKILL 停止兜底、worker 父进程看门狗、Reku 格式化
     - Step 5：文档/打包/发布整理
     - 增加 docs/DESIGN.md、docs/HANDOFF.md、Changes
     - META6：版本 0.6.0，依赖约束 Precache:ver<0.8.0+>，test-depends FireFly

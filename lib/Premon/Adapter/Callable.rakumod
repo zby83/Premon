@@ -24,7 +24,11 @@ class CallableAdapter does Adapter is export {
         $arity >= 2 ?? &fh($framework-request, %()) !! &fh($framework-request);
     }
 
-    method to-premon-response($framework-response, Request:D $req --> Response:D) {
+    method to-premon-response(
+        $framework-response,
+        Request:D $req,
+        --> Response:D
+    ) {
         return $framework-response if $framework-response ~~ Response;
         my $res = $framework-response;
         if $res.defined && $res ~~ Associative {

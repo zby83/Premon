@@ -149,6 +149,10 @@ our sub run-supervisor(
                     %workers{$wid}<preloaded> = True;
                     %workers{$wid}<preload_result> = %m;
                     %workers{$wid}<state> = 'preloaded';
+                    if $verbose && $standby-id.defined && $wid == $standby-id {
+                        say "[premon] standby 预热完成（pid {%workers{$wid}<pid> // '?'}）";
+                        $*OUT.flush;
+                    }
                 }
                 when 'prepared' {
                     %workers{$wid}<prepared> = True;
@@ -240,7 +244,7 @@ our sub run-supervisor(
             stopped        => False,
         );
         my @cmd = ($*EXECUTABLE.Str, $program, '--worker',
-                   $ipc-port.Str, $token, $wid.Str, $root.Str, $host);
+                   $ipc-port.Str, $token, $wid.Str, $root.Str, $host, $*PID.Str);
         dbg("spawn worker $wid: " ~ @cmd.join(' '));
         my $proc;
         my $done;

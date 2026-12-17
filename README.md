@@ -4,6 +4,18 @@
 
 当前版本 **0.6.0**（Step 5：文档/打包/发布整理；已覆盖 Step 1–4 的稳定化、预热蓝绿热切换、运维诊断与框架适配层）。设计见 [`docs/DESIGN.md`](docs/DESIGN.md)，交接见 [`docs/HANDOFF.md`](docs/HANDOFF.md)，历史见 [`Changes`](Changes)。
 
+## CI / 门禁
+
+- 唯一本地入口：`bash tools/ci.sh`（Linux / WSL / Windows Git Bash）
+- 门禁：`t/01` ~ `t/12` 套件 + **Reku**（`reku lint . --severity=error` + `reku fmt . --check`）
+- 云端：`.github/workflows/ci.yml`（GitHub self-hosted runner）、`.workflow/premon-ci.yml`（Gitee Go 模板）
+- 说明：`docs/CI.md`（状态、判据、依赖、Gitee Go 配方与 Reku `check` 规避说明）
+
+```bash
+bash tools/ci.sh
+# 报告：tmp/ci-report.txt  套件日志：tmp/ci-runner.log  Reku 门禁：tmp/reku-gate.log
+```
+
 ## 安装
 
 ```powershell

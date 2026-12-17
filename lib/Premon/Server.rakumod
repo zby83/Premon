@@ -19,7 +19,12 @@ has $!socket;
 has Bool $!stopping = False;
 
 #| 在 host 上从 start 开始找一个可绑定的端口（--port=auto 用）。
-method free-port(Str:D $host = '127.0.0.1', Int:D $start = 5000, Int:D $tries = 100 --> Int) {
+method free-port(
+    Str:D $host = '127.0.0.1',
+    Int:D $start = 5000,
+    Int:D $tries = 100,
+    --> Int
+) {
     for $start ..^ ($start + $tries) -> $p {
         my $probe;
         try {
@@ -35,7 +40,12 @@ method free-port(Str:D $host = '127.0.0.1', Int:D $start = 5000, Int:D $tries = 
 }
 
 #| 解析 --port 选项为具体端口：'auto' 从 5000 递增找空闲，'0' 随机分配，其余按数字。
-method resolve-port(Str:D $host = '127.0.0.1', Str:D $opt = '5000', Int:D $tries = 100 --> Int) {
+method resolve-port(
+    Str:D $host = '127.0.0.1',
+    Str:D $opt = '5000',
+    Int:D $tries = 100,
+    --> Int
+) {
     return self.free-port($host, 5000, $tries) if $opt eq 'auto';
     if $opt eq '0' {
         my $sock;
@@ -69,8 +79,8 @@ method emit-log(Str:D $line --> Nil) {
 my sub find-header-end(Buf:D $b --> Int) {
     return -1 if $b.elems < 4;
     loop (my $i = 0; $i <= $b.elems - 4; $i++) {
-        return $i if $b[$i] == 13 && $b[$i+1] == 10
-                   && $b[$i+2] == 13 && $b[$i+3] == 10;
+        return $i if $b[$i] == 13 && $b[$i + 1] == 10
+                   && $b[$i + 2] == 13 && $b[$i + 3] == 10;
     }
     -1;
 }

@@ -74,8 +74,8 @@ my sub parse-bytes-core(Buf:D $bytes --> Request) {
     my $needle = Buf.new(13, 10, 13, 10);
     my $idx = -1;
     loop (my $i = 0; $i <= $bytes.elems - 4; $i++) {
-        if $bytes[$i] == 13 && $bytes[$i+1] == 10
-           && $bytes[$i+2] == 13 && $bytes[$i+3] == 10 {
+        if $bytes[$i] == 13 && $bytes[$i + 1] == 10
+           && $bytes[$i + 2] == 13 && $bytes[$i + 3] == 10 {
             $idx = $i;
             last;
         }

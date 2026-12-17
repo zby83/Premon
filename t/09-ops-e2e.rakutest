@@ -157,7 +157,7 @@ ok $dout.contains('version: Premon ' ~ $Premon::VERSION), 'doctor reports versio
 like $dout, /'preload: runtime 实际使用 source=none'/, 'doctor reports runtime preload';
 
 # --- doctor --why ---
-my %why = run-cli(("doctor","--why"));
+my %why = run-cli(("doctor", "--why"));
 is %why<code>, 0, 'doctor --why exits 0';
 like %why<out>, /'5xx'/, 'doctor --why reports 5xx requests';
 like %why<out>, /'5xx 响应 1 次'/, 'doctor --why counts 5xx once';

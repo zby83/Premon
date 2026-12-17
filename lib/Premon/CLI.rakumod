@@ -72,23 +72,23 @@ my sub run-snapshot(@rest --> Int) {
     given $cmd {
         when 'create' {
             my $dir = snapshot-arg-dir(@args);
-            my %m = Precache::Snapshot::create-snapshot($dir, :source<premon-cli>);
+            my %m = create-snapshot($dir, :source<premon-cli>);
             my $mb = ((%m<size_bytes> // 0) / 1048576).round(0.1);
-            say "已生成快照 " ~ Precache::Snapshot::snapshot-id($dir)
+            say "已生成快照 " ~ snapshot-id($dir)
               ~ "  files={%m<file_count>}  size={$mb}MB";
             return 0;
         }
         when 'restore' {
             my $dir = snapshot-arg-dir(@args);
-            if Precache::Snapshot::restore-snapshot($dir) {
-                say "已铺开快照 " ~ Precache::Snapshot::snapshot-id($dir);
+            if restore-snapshot($dir) {
+                say "已铺开快照 " ~ snapshot-id($dir);
                 return 0;
             }
             say "没有匹配的快照（内容 / 路径键 / 版本 不匹配）";
             return 1;
         }
         when 'list' {
-            my @all = Precache::Snapshot::list-snapshots();
+            my @all = list-snapshots();
             if @all.elems == 0 { say '（无快照）'; }
             for @all -> $s {
                 my $mb = (($s<size_bytes> // 0) / 1048576).round(0.1);
@@ -97,7 +97,7 @@ my sub run-snapshot(@rest --> Int) {
             return 0;
         }
         when 'gc' {
-            my @removed = Precache::Snapshot::gc-snapshots(
+            my @removed = gc-snapshots(
                 :keep(snapshot-arg-named(@args, 'keep', 3)),
                 :max-mb(snapshot-arg-named(@args, 'max-mb', 100)),
             );
@@ -222,7 +222,7 @@ my sub run-doctor(@rest --> Int) {
         else { $root = $a.IO.absolute.IO }
     }
     if $gc {
-        my @removed = Precache::Snapshot::gc-snapshots(:$keep, :$max-mb);
+        my @removed = gc-snapshots(:$keep, :$max-mb);
         say @removed.elems
             ?? "已删除 {@removed.elems} 个快照：{@removed.join(', ')}"
             !! '无需清理';
@@ -244,7 +244,7 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
     my @argv = @args.map(*.Str).List;
 
     if @argv.elems && @argv[0] eq '--worker' {
-        return Premon::Worker::run-worker(@argv.skip(1).List);
+        return run-worker(@argv.skip(1).List);
     }
 
     if @argv.elems == 0 {
@@ -409,7 +409,7 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
 
     # --reload：supervisor 持锁 + 预热 standby worker + 蓝绿热切换。
     if %opt<reload> {
-        return Premon::Supervisor::run-supervisor(
+        return run-supervisor(
             $root,
             :program($program.IO.absolute.Str),
             :app($app-path.Str),
@@ -502,7 +502,7 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
     my $premon-app;
     my $wrap-err = '';
     {
-        $premon-app = Premon::Adapter::auto-wrap($app-obj);
+        $premon-app = auto-wrap($app-obj);
         CATCH { default { $wrap-err = .message; } }
     }
     if $wrap-err.chars {
@@ -510,7 +510,7 @@ our sub run-cli(@args, Str :$program = $*PROGRAM.Str --> Int) is export {
         return 1;
     }
     if $static-dir.chars {
-        $premon-app = Premon::Static::wrap-static($premon-app, $static-dir.IO);
+        $premon-app = wrap-static($premon-app, $static-dir.IO);
     }
 
     my $server = Premon::Server.new(

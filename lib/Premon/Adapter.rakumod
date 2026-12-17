@@ -22,7 +22,11 @@ role Adapter is export {
     method handle-framework($framework-app, $framework-request) { ... }
 
     #| 框架响应 → Premon::HTTP::Response
-    method to-premon-response($framework-response, Request:D $req --> Response:D) { ... }
+    method to-premon-response(
+        $framework-response,
+        Request:D $req,
+        --> Response:D
+    ) { ... }
 
     #| 生命周期钩子：应用加载后 / 停止前（默认 no-op）
     method on-load($framework-app --> Nil) { Nil }

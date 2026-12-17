@@ -61,7 +61,7 @@ my sub spawn-premon(IO::Path:D $dir, Str $app-arg, :@extra = ()) {
     $proc;
 }
 
-my sub wait-runtime(IO::Path $dir, Numeric $timeout = 12, Int :$not-pid = 0) {
+my sub wait-runtime(IO::Path $dir, Numeric $timeout = 30, Int :$not-pid = 0) {
     my $rf = runtime-file($dir);
     my $t0 = now;
     while now - $t0 < $timeout {

@@ -1,4 +1,6 @@
 /.premon/
 .premon-test-*/
 .precomp/
+.reku-cache.json
+/tmp/
 *.log

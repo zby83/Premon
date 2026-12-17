@@ -1,0 +1,56 @@
+# Premon Gitee Go 流水线模板
+#
+# 启用方式（与 duckula .workflow 模板一致）：
+#   1. 仓库页面 -> 流水线 -> Gitee Go -> 新建流水线 -> 自定义/空白
+#   2. 把本文件内容粘贴进去，或从仓库读取；触发 push/PR 到 master
+#   3. 使用 build@gcc（Ubuntu 20.04）构建机：镜像里默认没有 Rakudo，
+#      脚本自行下载 Rakudo 2026.11 官方 Linux tarball + zef 安装依赖
+#   4. 门禁入口仍然只有一条：bash tools/ci.sh
+#
+# 说明：本文件是 Gitee Go 模板，云端首次运行需在仓库网页端开通流水线并确认构建机可用；
+# 本地可复核入口是 tools/ci.sh。GitHub Actions 版本见 .github/workflows/ci.yml。
+version: '1.0'
+name: premon-ci
+displayName: Premon CI（Rakudo + tests + Reku gate）
+
+triggers:
+  push:
+    branches:
+      precise:
+        - master
+  pr:
+    branches:
+      precise:
+        - master
+
+stages:
+  - stage: test
+    displayName: 套件 + Reku 门禁
+    strategy: naturally
+    trigger: auto
+    steps:
+      - step: build@gcc
+        name: premon_ci
+        displayName: 安装 Rakudo/依赖并运行 tools/ci.sh
+        gccVersion: 10.3
+        commands: |
+          set -euo pipefail
+
+          # 1) Rakudo v2026.11 官方 Linux 预编译包（自带 zef）
+          RK=rakudo-moar-2026.11-01-linux-x86_64-gcc
+          curl -fsSL --retry 3 --retry-delay 2 \
+            -o /tmp/rakudo.tar.gz "https://rakudo.org/dl/rakudo/${RK}.tar.gz"
+          mkdir -p /opt/rakudo
+          tar xzf /tmp/rakudo.tar.gz -C /opt/rakudo
+          eval "$(/opt/rakudo/${RK}/scripts/set-env.sh)"
+          raku -v
+          zef --version
+
+          # 2) 依赖：Precache（底座）、Reku（门禁）、FireFly（t/10/t/11）
+          zef install JSON::Fast
+          zef install --force-test 'Precache:ver<0.8.0+>'
+          zef install Reku
+          zef install --force-test 'FireFly:ver<1.17.1+>'
+
+          # 3) 唯一门禁入口
+          bash tools/ci.sh

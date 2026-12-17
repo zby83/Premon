@@ -26,11 +26,12 @@ use JSON::Fast;
 use Precache::Proto;
 use Premon::Adapter;
 use Premon::App;
+use Premon::Instance;
 use Premon::Server;
 use Premon::Static;
 use Premon::Warmup;
 
-#| worker 进程入口。@args = ipc_port token worker_id root host
+#| worker 进程入口。@args = ipc_port token worker_id root host [supervisor_pid]
 our sub run-worker(@args --> Int) is export {
     return 2 unless @args.elems >= 5;
     my $ipc-port = @args[0].Int;
@@ -38,6 +39,7 @@ our sub run-worker(@args --> Int) is export {
     my $worker-id = @args[2].Int;
     my $root = @args[3].Str.IO.absolute.IO;
     my $host = @args[4].Str;
+    my $supervisor-pid = (@args[5] // 0).Int;
 
     # 两个单向连接：events（W→S 事件/日志） + commands（S→W 命令）。
     # 避免 Raku 同一 socket 并发读写在 Windows 上互锁。
@@ -70,6 +72,18 @@ our sub run-worker(@args --> Int) is export {
     )));
 
     my $rd = FrameReader.new(sock => $cmd-sock);
+
+    # 父进程（supervisor）看门狗：Linux 上子进程可能继承兄弟 worker 的 socket 句柄，
+    # 导致 supervisor 死后命令连接不会 EOF；直接监视 supervisor pid，消失即退出。
+    if $supervisor-pid > 0 && !$*VM.osname.lc.contains('win') {
+        Thread.start({
+            loop {
+                sleep 0.5;
+                exit 0 unless pid-alive($supervisor-pid);
+            }
+        });
+    }
+
     my $app-obj;
     my $app-path = '';
     my $server;
@@ -120,9 +134,9 @@ our sub run-worker(@args --> Int) is export {
                 {
                     if $path-io.f {
                         my $raw-obj = EVALFILE $path-io.Str;
-                        $app-obj = Premon::Adapter::auto-wrap($raw-obj);
+                        $app-obj = auto-wrap($raw-obj);
                         if $static-dir.chars {
-                            $app-obj = Premon::Static::wrap-static($app-obj, $static-dir.IO);
+                            $app-obj = wrap-static($app-obj, $static-dir.IO);
                         }
                         CATCH { default { $err = .message; } }
                     }

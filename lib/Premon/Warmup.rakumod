@@ -52,7 +52,7 @@ our sub warmup(
     );
 
     if $restore-snapshot {
-        my $ok = try { Precache::Snapshot::restore-snapshot($cwd) } // False;
+        my $ok = try { restore-snapshot($cwd) } // False;
         %out<snapshot_restored> = $ok ?? True !! False;
     }
 
@@ -86,12 +86,16 @@ our sub warmup(
 }
 
 #| 后台创建 precomp 快照（--snapshot-auto 用；不阻塞服务器启动，失败不影响主流程）。
-our sub spawn-auto-snapshot(IO::Path:D $cwd = $*CWD, Bool:D :$verbose = False --> Nil) is export {
+our sub spawn-auto-snapshot(
+    IO::Path:D $cwd = $*CWD,
+    Bool:D :$verbose = False,
+    --> Nil
+) is export {
     Thread.start({
         try {
-            my @dirs = Precache::Snapshot::precomp-dirs($cwd);
+            my @dirs = precomp-dirs($cwd);
             if @dirs {
-                my %m = Precache::Snapshot::create-snapshot($cwd, :source<premon-auto>);
+                my %m = create-snapshot($cwd, :source<premon-auto>);
                 if $verbose {
                     note "[premon] 后台已创建 precomp 快照（files={%m<file_count> // 0}, source=premon-auto）";
                     $*ERR.flush;

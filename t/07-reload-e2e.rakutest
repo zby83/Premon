@@ -47,7 +47,12 @@ ok $port > 0, 'found free port for reload test';
 my @procs;
 my $supervisor-pid = 0;
 
-my sub wait-runtime(IO::Path $dir, &pred, Numeric $timeout = 15, Str $what = 'runtime') {
+my sub wait-runtime(
+    IO::Path $dir,
+    &pred,
+    Numeric $timeout = 15,
+    Str $what = 'runtime',
+) {
     my $rf = runtime-file($dir);
     my $t0 = now;
     while now - $t0 < $timeout {
@@ -159,6 +164,10 @@ like @err2.join, /'已在运行'/, 'second reload instance explains lock conflic
 like http-req($port, 'GET', '/'), /'v1-home'/, 'first server unaffected';
 
 # --- 热重载：改代码 → standby 预热命中 → 切换 ---
+for ^150 {
+    last if @out.join.contains('standby 预热完成');
+    sleep 0.1;
+}
 $app-file.spurt($app-template.subst("'v1-home'", "'v2-home'"));
 my $r2 = wait-get($port, '/', 'v2-home', 10);
 like $r2, /'v2-home'/, 'reload serves v2';

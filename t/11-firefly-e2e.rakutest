@@ -145,6 +145,10 @@ like $ck, /:i 'set-cookie: premon_demo=1'/, 'FireFly set-cookie header';
 like http-req($port, 'GET', '/missing'), /^ 'HTTP/1.1 404'/, 'FireFly 404';
 
 # 热重载 FireFly 应用 + 预热 standby
+for ^150 {
+    last if @out.join.contains('standby 预热完成');
+    sleep 0.1;
+}
 my $app-file = $proj.add('app.raku');
 $app-file.spurt($app-file.slurp(:enc('utf8')).subst("Premon + FireFly dev server", "FireFly Reloaded"));
 my %rt2 = wait-runtime($proj, -> $r { ($r<reloads> // 0) >= 1 && ($r<worker_pid> // 0) != $worker-pid }, 15);

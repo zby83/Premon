@@ -6,7 +6,13 @@ unit module Premon::Reloader;
 
 my constant DEFAULT-IGNORE = <.git .precomp node_modules .premon>;
 
-my sub ignored(Str:D $name, Str:D $rel, Set:D $ignore, Set:D $ignore-paths --> Bool:D) {
+my sub ignored(
+    Str:D $name,
+    Str:D $rel,
+    Set:D $ignore,
+    Set:D $ignore-paths,
+    --> Bool:D
+) {
     return True if $name eq any(DEFAULT-IGNORE.List);
     return True if $ignore{$name} || $ignore-paths{$rel};
     for $ignore-paths.keys -> $ig {
@@ -15,7 +21,13 @@ my sub ignored(Str:D $name, Str:D $rel, Set:D $ignore, Set:D $ignore-paths --> B
     False;
 }
 
-my sub walk(IO::Path:D $dir, Str $prefix, %acc, Set:D $ignore, Set:D $ignore-paths) {
+my sub walk(
+    IO::Path:D $dir,
+    Str $prefix,
+    %acc,
+    Set:D $ignore,
+    Set:D $ignore-paths,
+) {
     my @items = try $dir.dir.List // ();
     for @items -> $p {
         my $name = $p.basename.Str;
